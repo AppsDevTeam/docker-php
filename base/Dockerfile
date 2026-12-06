@@ -40,8 +40,20 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # neuplatni, takze dma musi precist config bez nej (nic tajneho v nem neni, prihlasovaci udaje
 # jsou v auth.conf) a spool musi lezet na zapisovatelnem /tmp (tmpfs). Fronta nepreziva
 # restart kontejneru.
-RUN sed -i 's|^#\?SPOOLDIR.*|SPOOLDIR /tmp|' /etc/dma/dma.conf \
-&& grep -qx 'SPOOLDIR /tmp' /etc/dma/dma.conf \
+# STARTTLS oportunisticky: chybove e-maily nesou v priloze BlueScreen (muze obsahovat osobni
+# udaje), bez TLS sly k MX v cistem textu. MX bez STARTTLS dostane postu dal nesifrovane
+# (OPPORTUNISTIC_TLS), povinne TLS by ji odlozilo navzdy. dma certifikat MX neoveruje - sifruje
+# proti odposlechu, ne proti aktivnimu utocniku. MX, ktery STARTTLS nabidne, ale handshake
+# selze, dma neobejde nesifrovane - doruceni odlozi.
+RUN sed -i \
+	-e 's|^#\?SPOOLDIR.*|SPOOLDIR /tmp|' \
+	-e 's|^#\?SECURETRANSFER$|SECURETRANSFER|' \
+	-e 's|^#\?STARTTLS$|STARTTLS|' \
+	-e 's|^#\?OPPORTUNISTIC_TLS$|OPPORTUNISTIC_TLS|' \
+	/etc/dma/dma.conf \
+&& for option in 'SPOOLDIR /tmp' SECURETRANSFER STARTTLS OPPORTUNISTIC_TLS; do \
+		grep -qx "$option" /etc/dma/dma.conf || exit 1; \
+	done \
 && chmod 0644 /etc/dma/dma.conf
 
 # Reset opcache PHP-FPM po deployi (`cachetool opcache:reset` v makefile projektu).
