@@ -55,6 +55,12 @@ Obsahuje:
   nepouzivaly vubec. Zbyva DNS: jmeno MX se bere z neautentizovaneho dotazu na MX zaznam,
   utocnik, ktery podvrhne i DNS odpoved, muze postu presmerovat na server s platnym
   certifikatem pro jine jmeno.
+  Pred prechodem na revizi 16 overit, ze MX prijemcu (chybove e-maily, `mail()` projektu)
+  nabizi STARTTLS s platnym certifikatem na sve jmeno (`openssl s_client -starttls smtp
+  -connect <mx>:25 -servername <mx> -verify_hostname <mx> -verify_return_error`) - jinak posta
+  neodejde. Kazda odlozena zprava drzi v kontejneru jeden spici proces dma (az 5 dni), pri
+  trvale nedorucitelnem MX se tak blizi `pids_limit` kontejneru; po prechodu sledovat spool
+  v `/tmp` (`Q*` / `M*` soubory).
 - rozsireni `intl`, `opcache`, `pdo_mysql`, `sockets`, `sodium`, `xhprof` (od revize 9, jen pro
   profilovani nize), `zip`
 - `/usr/local/etc/php/php.ini` s vychozimi hodnotami: `opcache.interned_strings_buffer=32`
