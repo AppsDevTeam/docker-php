@@ -42,7 +42,8 @@ Obsahuje:
   a prikazy poustel pres eval, adt/make 1.1 ho uz nespousti)
 - `dma` jako `sendmail` - `mail()` doruci primo na MX prijemce, bez API a klice. Jen na
   chybove e-maily (adt/error-logger), bezna posta projektu patri do `adt/mailer`.
-  Projekt `sendmail_path` nenastavuje (vychozi `/usr/sbin/sendmail -t -i` je dma)
+  Projekt `sendmail_path` nenastavuje (vychozi `/usr/sbin/sendmail -t -i` je dma, od revize 16
+  pres skript, ktery lokalne a v CI nedorucuje - viz *E-maily lokalne a v CI* nize).
   Spool je v `/tmp`, kontejner proto potrebuje zapisovatelny `/tmp` (u `read_only` tmpfs).
   Od revize 16 dma 0.14 (ze zdrojaku, Debian trixie ma 0.13) s **povinnym TLS a overenim
   certifikatu** (`SECURETRANSFER`, `STARTTLS`, `VERIFYCERT` v `/etc/dma/dma.conf`, viz
@@ -279,6 +280,31 @@ docker exec <projekt>_php cat /tmp/php-profile-$name.txt
 ```
 
 Projekt s vlastnim `auto_prepend_file` (v `conf.d` nebo poolu) image prepise a profilovani nema.
+
+### E-maily lokalne a v CI (od revize 16)
+
+`/usr/sbin/sendmail` (a tedy `mail()` PHP) je skript `base/sendmail`, ktery se ridi `STAGE`
+z prostredi kontejneru (`env_file`, stejne jako pool php-fpm):
+
+| `STAGE` | Chovani |
+|---|---|
+| `local`, `ci` | e-mail **nedoruci** - ulozi ho do `/tmp/mail/<cas>-<pid>.eml` (jen pro ucet kontejneru), do stderr (`docker logs` / terminal) vypise radek s cestou, `mail()` vrati `true` |
+| `local`, `ci` + `DMA_DELIVER=1` | doruci pres dma jako na serveru (zamerny test doruceni) |
+| cokoli jineho nebo nenastavena | doruci pres dma |
+
+Drive dma dorucoval i lokalne a v CI: kod pusteny v produkcnim rezimu (emulace produkce,
+konzolove prikazy v CI) poslal chybovy e-mail do sdilene schranky a `mail()` projektu (napr.
+kontaktni formular) skutecnemu adresatovi. Bez `STAGE` se dorucuje dal - kontejner na serveru
+bez `env_file` by jinak postu tise zahazoval.
+
+```bash
+docker exec <projekt>_php ls /tmp/mail                      # nedorucene e-maily
+docker exec <projekt>_php cat /tmp/mail/<soubor>.eml
+```
+
+Zamerne doruceni lokalne: `DMA_DELIVER=1` do prostredi kontejneru (`docker/.env`, pak
+`make docker-upd`), jednorazove `docker exec -e DMA_DELIVER=1 <projekt>_php ...`. Projekt
+s vlastnim `sendmail_path` (napr. wrapper na HTTP API) se netyka - `/usr/sbin/sendmail` nevola.
 
 ## Composer
 

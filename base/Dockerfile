@@ -51,13 +51,17 @@ FROM php:${PHP_VERSION}-${VARIANT} AS runtime
 # na systemovou postu - chyby z adt/error-logger na error@mail.appsdevteam.com. Bezna posta
 # projektu jde pres adt/mailer (mailapi), na cizi schranky by prima posta neprosla antispamem.
 # Balicek dma zustava kvuli zavislostem na mail-transport-agent (jinak by si je apt potomka
-# splnil exim4) a /etc/mailname. Jeho /usr/sbin/dma je odklonena (dpkg-divert), takze ji
-# bezpecnostni aktualizace Debianu neprepise zpet na 0.13. Symlink /usr/sbin/sendmail -> dma.
+# splnil exim4) a /etc/mailname. Jeho /usr/sbin/dma a /usr/sbin/sendmail jsou odklonene
+# (dpkg-divert), takze je bezpecnostni aktualizace Debianu neprepise zpet.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	dma \
 && rm -rf /var/lib/apt/lists/* \
-&& dpkg-divert --local --rename --divert /usr/sbin/dma.debian --add /usr/sbin/dma
+&& dpkg-divert --local --rename --divert /usr/sbin/dma.debian --add /usr/sbin/dma \
+&& dpkg-divert --local --rename --divert /usr/sbin/sendmail.debian --add /usr/sbin/sendmail
 COPY --from=dma /tmp/dma/dma /usr/sbin/dma
+# sendmail lokalne a v CI (STAGE local / ci) nedorucuje, jen ulozi zpravu do /tmp/mail - viz skript.
+# spustitelny je uz v gitu - COPY prava zachova (--chmod by vyzadoval BuildKit)
+COPY sendmail /usr/sbin/sendmail
 # Projekty spousti PHP s read_only, no-new-privileges a neroot uzivatelem - setgid mail by se
 # neuplatnil, config proto musi byt citelny pro vsechny (nic tajneho v nem neni, prihlasovaci
 # udaje jsou v auth.conf). Povinne TLS s overenim certifikatu MX - viz dma.conf.
