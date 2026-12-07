@@ -44,14 +44,16 @@ Obsahuje:
   chybove e-maily (adt/error-logger), bezna posta projektu patri do `adt/mailer`.
   Projekt `sendmail_path` nenastavuje (vychozi `/usr/sbin/sendmail -t -i` je dma)
   Spool je v `/tmp`, kontejner proto potrebuje zapisovatelny `/tmp` (u `read_only` tmpfs).
-  Od revize 15 se k MX pripojuje s oportunistickym STARTTLS (`SECURETRANSFER`, `STARTTLS`,
-  `OPPORTUNISTIC_TLS` v `/etc/dma/dma.conf`): kdyz MX STARTTLS nabidne, jde e-mail sifrovane,
-  MX bez STARTTLS ho dostane dal nesifrovane. Drive dma TLS nepouzival vubec a chybove
-  e-maily (BlueScreen v priloze) sly v cistem textu. Certifikat MX dma neoveruje (sifrovani
-  proti odposlechu, ne proti aktivnimu utocnikovi) a MX, ktery STARTTLS nabidne, ale handshake
-  s nim selze (napr. jen stare verze TLS), doruceni odlozi - nesifrovane ho neobejde.
-  Po prechodu na revizi 15 sledovat spool v `/tmp` (odlozene zpravy) u projektu, jejichz MX nabizi STARTTLS
-  jen se starymi verzemi TLS.
+  Od revize 16 dma 0.14 (ze zdrojaku, Debian trixie ma 0.13) s **povinnym TLS a overenim
+  certifikatu** (`SECURETRANSFER`, `STARTTLS`, `VERIFYCERT` v `/etc/dma/dma.conf`, viz
+  `base/dma.conf`): MX musi nabidnout STARTTLS a certifikat platny proti systemovym CA
+  (`ca-certificates`) a vydany na jmeno MX z DNS. Jinak dma doruceni odlozi a zkousi ho znovu
+  (az 5 dni, fronta v `/tmp` restart kontejneru nepreziva) - nesifrovane ani podvrzenemu
+  serveru posta neodejde. Revize 15 mela oportunisticke STARTTLS bez overeni certifikatu
+  (utocnik na trase mohl STARTTLS odstranit nebo podvrhnout certifikat), starsi revize TLS
+  nepouzivaly vubec. Zbyva DNS: jmeno MX se bere z neautentizovaneho dotazu na MX zaznam,
+  utocnik, ktery podvrhne i DNS odpoved, muze postu presmerovat na server s platnym
+  certifikatem pro jine jmeno.
 - rozsireni `intl`, `opcache`, `pdo_mysql`, `sockets`, `sodium`, `xhprof` (od revize 9, jen pro
   profilovani nize), `zip`
 - `/usr/local/etc/php/php.ini` s vychozimi hodnotami: `opcache.interned_strings_buffer=32`
