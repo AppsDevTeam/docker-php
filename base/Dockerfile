@@ -25,6 +25,24 @@
 # neprekryva a projekt je muze ve svem conf.d prepsat.
 ARG PHP_VERSION
 ARG VARIANT=fpm
+
+# dma 0.14 ze zdrojaku: overeni certifikatu serveru (VERIFYCERT) prislo az v 0.14, Debian trixie
+# ma 0.13, ktera certifikat neoveruje vubec (jen pin FINGERPRINT jednoho serveru). Stejny base
+# image jako runtime, aby binarka sedela na jeho libssl. Pinovane na verzi a SHA256 archivu,
+# update = nova verze i SHA256 (a precist zmeny dma.conf).
+FROM php:${PHP_VERSION}-${VARIANT} AS dma
+ARG DMA_VERSION=0.14
+ARG DMA_SHA256=a36e77a59dd288a582dbeed7166ac4212e39120323bac75c74d7923e1d7b63e8
+RUN apt-get update && apt-get install -y --no-install-recommends bison flex libssl-dev \
+&& curl --fail -sSL https://github.com/corecode/dma/archive/refs/tags/v${DMA_VERSION}.tar.gz -o /tmp/dma.tar.gz \
+&& echo "${DMA_SHA256}  /tmp/dma.tar.gz" | sha256sum -c - \
+&& mkdir /tmp/dma && tar -xzf /tmp/dma.tar.gz -C /tmp/dma --strip-components=1 \
+&& cd /tmp/dma \
+&& CFLAGS="$(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get CPPFLAGS)" LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" \
+	make YACC='bison -y' LEX=flex LIBEXEC=/usr/lib/dma CONFDIR=/etc/dma dma \
+&& strip dma
+
+
 FROM php:${PHP_VERSION}-${VARIANT} AS runtime
 
 # Composer, git ani unzip tu nejsou - runtime je nepotrebuje a po pripadnem pruniku by jen
@@ -32,29 +50,22 @@ FROM php:${PHP_VERSION}-${VARIANT} AS runtime
 # dma (/usr/sbin/sendmail) doruci e-mail z mail() primo na MX prijemce, bez API a klice. Je jen
 # na systemovou postu - chyby z adt/error-logger na error@mail.appsdevteam.com. Bezna posta
 # projektu jde pres adt/mailer (mailapi), na cizi schranky by prima posta neprosla antispamem.
+# Balicek dma zustava kvuli zavislostem na mail-transport-agent (jinak by si je apt potomka
+# splnil exim4) a /etc/mailname. Jeho /usr/sbin/dma a /usr/sbin/sendmail jsou odklonene
+# (dpkg-divert), takze je bezpecnostni aktualizace Debianu neprepise zpet.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	dma \
-&& rm -rf /var/lib/apt/lists/*
-
-# Projekty spousti PHP s read_only, no-new-privileges a neroot uzivatelem. Setgid mail se pak
-# neuplatni, takze dma musi precist config bez nej (nic tajneho v nem neni, prihlasovaci udaje
-# jsou v auth.conf) a spool musi lezet na zapisovatelnem /tmp (tmpfs). Fronta nepreziva
-# restart kontejneru.
-# STARTTLS oportunisticky: chybove e-maily nesou v priloze BlueScreen (muze obsahovat osobni
-# udaje), bez TLS sly k MX v cistem textu. MX bez STARTTLS dostane postu dal nesifrovane
-# (OPPORTUNISTIC_TLS), povinne TLS by ji odlozilo navzdy. dma certifikat MX neoveruje - sifruje
-# proti odposlechu, ne proti aktivnimu utocniku. MX, ktery STARTTLS nabidne, ale handshake
-# selze, dma neobejde nesifrovane - doruceni odlozi.
-RUN sed -i \
-	-e 's|^#\?SPOOLDIR.*|SPOOLDIR /tmp|' \
-	-e 's|^#\?SECURETRANSFER$|SECURETRANSFER|' \
-	-e 's|^#\?STARTTLS$|STARTTLS|' \
-	-e 's|^#\?OPPORTUNISTIC_TLS$|OPPORTUNISTIC_TLS|' \
-	/etc/dma/dma.conf \
-&& for option in 'SPOOLDIR /tmp' SECURETRANSFER STARTTLS OPPORTUNISTIC_TLS; do \
-		grep -qx "$option" /etc/dma/dma.conf || exit 1; \
-	done \
-&& chmod 0644 /etc/dma/dma.conf
+&& rm -rf /var/lib/apt/lists/* \
+&& dpkg-divert --local --rename --divert /usr/sbin/dma.debian --add /usr/sbin/dma \
+&& dpkg-divert --local --rename --divert /usr/sbin/sendmail.debian --add /usr/sbin/sendmail
+COPY --from=dma /tmp/dma/dma /usr/sbin/dma
+# sendmail lokalne a v CI (STAGE local / ci) nedorucuje, jen ulozi zpravu do /tmp/mail - viz skript.
+# spustitelny je uz v gitu - COPY prava zachova (--chmod by vyzadoval BuildKit)
+COPY sendmail /usr/sbin/sendmail
+# Projekty spousti PHP s read_only, no-new-privileges a neroot uzivatelem - setgid mail by se
+# neuplatnil, config proto musi byt citelny pro vsechny (nic tajneho v nem neni, prihlasovaci
+# udaje jsou v auth.conf). Povinne TLS s overenim certifikatu MX - viz dma.conf.
+COPY dma.conf /etc/dma/dma.conf
 
 # Reset opcache PHP-FPM po deployi (`cachetool opcache:reset` v makefile projektu).
 # Stahovane nastroje jsou pinovane na verzi a SHA256 - podstrceny soubor (prevzaty ucet, upstream)
@@ -151,8 +162,9 @@ COPY install-composer-extensions /usr/local/bin/install-composer-extensions
 # opravy prubezne a upstream php image se rebuilduje pomaleji - workflow proto image
 # rebuilduje i tydne. MUSI byt az za install-php-extensions, jinak by se netykalo knihoven
 # rozsireni. `upgrade` misto `dist-upgrade` - nikdy nepridava nove balicky, takze nezvrati
-# purge vyse.
-RUN apt-get update && apt-get upgrade -y \
+# purge vyse. --force-confold: /etc/dma/dma.conf je zmeneny conffile a dpkg by se pri aktualizaci
+# dma ptal, co s nim - bez terminalu by build spadl.
+RUN apt-get update && apt-get upgrade -y -o Dpkg::Options::=--force-confold \
 && rm -rf /var/lib/apt/lists/*
 
 
