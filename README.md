@@ -116,9 +116,10 @@ projekty oba adresare prekryvaji mountem. Vychozi hodnoty image jsou proto mimo 
 Spolecne nastaveni vsech projektu je v image, projekt drzi jen to, cim se lisi:
 
 - `/usr/local/etc/php/php.ini` - produkcni hodnoty: `display_errors=0`, `log_errors=1`,
-  `expose_php=0`, `post_max_size` a `upload_max_filesize` 100M, `ignore_user_abort`, zlib komprese,
-  `opcache.validate_timestamps=0` (lokalne a v CI projekt v `conf.d` `=1`), `opcache.revalidate_freq=0`
-  (drive `conf.d/0-default.ini` a `opcache.validate_timestamps` v poolu sablony sandbox)
+  `expose_php=0`, `post_max_size` a `upload_max_filesize` 100M, `ignore_user_abort`,
+  `zlib.output_compression=Off` (komprimuje nginx), `opcache.validate_timestamps=0` (lokalne a v CI
+  projekt v `conf.d` `=1`), `opcache.revalidate_freq=0` (drive `conf.d/0-default.ini`
+  a `opcache.validate_timestamps` v poolu sablony sandbox)
 - `/usr/local/etc/php/runtime.d/disable-functions.ini` - `disable_functions` (exec, proc_open ...)
   pro web i CLI vsech stagi. `PHP_INI_SCAN_DIR` je `base.d:runtime.d:conf.d`, takze lokalne
   a v CI ho projekt v `conf.d` vypne (`disable_functions=`, phpstan a codeception potrebuji
