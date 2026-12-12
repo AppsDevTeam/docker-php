@@ -54,8 +54,8 @@ Obsahuje:
   jen se starymi verzemi TLS.
 - rozsireni `intl`, `opcache`, `pdo_mysql`, `sockets`, `sodium`, `xhprof` (od revize 9, jen pro
   profilovani nize), `zip`
-- `/usr/local/etc/php/php.ini` s vychozimi hodnotami: `opcache.interned_strings_buffer=32`
-  a `opcache.memory_consumption=256` (PHP ma 8 a 128 MB, velkym aplikacim nestaci).
+- `/usr/local/etc/php/php.ini` s vychozimi hodnotami: `opcache.interned_strings_buffer=64`
+  a `opcache.memory_consumption=384` (PHP ma 8 a 128 MB, velkym aplikacim nestaci).
   Pamet opcache se zabira az pri zaplnovani, malym projektum vyssi limit nic nestoji.
   Dale `session.upload_progress.enabled=0` (od revize 4) - session lifecycle RCE,
   CVE-2026-109619. Projekt, ktery prubeh nahravani pouziva, si ho zapne ve svem `conf.d`.
