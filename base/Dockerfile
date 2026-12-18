@@ -7,6 +7,8 @@
 #   (cli + supervisor)
 # - appsdevteam/php:<verze>-<revize>-composer - jednorazovy kontejner pro `composer install`,
 #   stage composer (cli + composer, git, unzip)
+# - appsdevteam/php:<verze>-<revize>-frankenphp - web a consumery v jednom kontejneru (FrankenPHP
+#   pod supervisorem), stage frankenphp s BASE_IMAGE=dunglas/frankenphp:<verze>-php<PHP>-trixie
 #
 # Verze PHP a varianta se predavaji z workflow (.github/workflows/base.yml), verze je
 # pripnuta na patch kvuli reprodukovatelnosti. Stage se vybira --target (bez nej vznikne
@@ -25,7 +27,9 @@
 # neprekryva a projekt je muze ve svem conf.d prepsat.
 ARG PHP_VERSION
 ARG VARIANT=fpm
-FROM php:${PHP_VERSION}-${VARIANT} AS runtime
+# -frankenphp stavi nad oficialnim image FrankenPHP (PHP ZTS, jinak stejna struktura jako php:*)
+ARG BASE_IMAGE=php:${PHP_VERSION}-${VARIANT}
+FROM ${BASE_IMAGE} AS runtime
 
 # Composer, git ani unzip tu nejsou - runtime je nepotrebuje a po pripadnem pruniku by jen
 # pomahaly. Ma je jen varianta -composer (stage composer na konci).
@@ -181,6 +185,30 @@ FROM runtime AS supervisor
 RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
 && rm -rf /var/lib/apt/lists/*
 COPY supervisord.conf /etc/supervisor/supervisord.conf
+CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
+
+
+# Varianta -frankenphp: web v jednom procesu (Caddy s PHP, BASE_IMAGE dunglas/frankenphp) pro PaaS,
+# kde aplikace = jeden kontejner. HTTP na $PORT bez TLS (TLS dela proxy pred kontejnerem), dalsi
+# procesy (consumery, Mercure je primo v Caddy) jako programy supervisoru v /etc/supervisor/conf.d.
+FROM runtime AS frankenphp
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
+&& rm -rf /var/lib/apt/lists/*
+# cap_net_bind_service=ep na binarce: s cap_drop ALL by ji kernel odmitl spustit (capability mimo
+# bounding set), port pod 1024 ale kontejner nepotrebuje
+RUN setcap -r /usr/local/bin/frankenphp
+COPY Caddyfile /etc/frankenphp/Caddyfile
+COPY supervisord.conf /etc/supervisor/supervisord.conf
+COPY supervisor-frankenphp.conf /etc/supervisor/base.d/frankenphp.conf
+COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
+# Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu) - kontejner byva read_only
+# s tmpfs jen na /tmp
+ENV XDG_CONFIG_HOME=/tmp/caddy/config \
+	XDG_DATA_HOME=/tmp/caddy/data \
+	PORT=8080 \
+	SERVER_ROOT=/var/www/html/www
+WORKDIR /var/www/html
+HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8081/"]
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 
 
