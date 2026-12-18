@@ -1,0 +1,57 @@
+# Konfigurace varianty -frankenphp. Projekt ji neprepisuje: vlastni direktivy webu da do
+# /etc/frankenphp/site.d/*.caddyfile (napr. mercure, hlavicky, pravidla pro cesty), globalni
+# volby do env CADDY_GLOBAL_OPTIONS a FRANKENPHP_CONFIG (num_threads, max_threads, worker).
+{
+	admin off
+	auto_https off
+	skip_install_trust
+	persist_config off
+
+	servers {
+		# Pred kontejnerem je proxy (nginx-proxy zony) v privatni siti - jen od ni bere klientskou IP
+		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
+		client_ip_headers X-Forwarded-For X-Real-IP
+	}
+
+	log {
+		output stderr
+		level {$CADDY_LOG_LEVEL:WARN}
+	}
+
+	frankenphp {
+		{$FRANKENPHP_CONFIG}
+	}
+
+	{$CADDY_GLOBAL_OPTIONS}
+}
+
+# Cil HEALTHCHECK: odpovi PHP vlakno, jen z kontejneru, mimo document root
+http://127.0.0.1:8081 {
+	root * /usr/local/lib/monitoring
+	rewrite * /healthcheck.php
+	php
+}
+
+:{$PORT} {
+	root * {$SERVER_ROOT}
+
+	# SSE Mercure by komprese drzela v pameti za kazdeho odberatele
+	@compressible not path /.well-known/mercure
+	encode @compressible zstd br gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	@hidden {
+		path */.*
+		not path /.well-known/*
+	}
+	respond @hidden 404
+
+	import /etc/frankenphp/site.d/*.caddyfile
+
+	php_server
+}

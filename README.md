@@ -1,6 +1,6 @@
 # docker-php
 
-## appsdevteam/php:&lt;verze&gt;-fpm, -cli, -supervisor a -composer
+## appsdevteam/php:&lt;verze&gt;-fpm, -cli, -supervisor, -composer a -frankenphp
 
 Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`. Varianty:
 
@@ -16,6 +16,9 @@ Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`
 - `-composer` - `-cli` + composer, git, unzip, jednorazovy kontejner pro `composer install`
   (viz Composer nize). Tagy `8.4-composer` / `8.5-composer`, plovouci podle revize `8.4.29-8-composer` /
   `8.5.14-8-composer`.
+- `-frankenphp` - web a consumery v jednom kontejneru pro platformy, kde aplikace = jeden
+  kontejner (viz FrankenPHP nize). Tagy `8.4-frankenphp` / `8.5-frankenphp`, plovouci podle revize
+  `8.4.29-8-frankenphp` / `8.5.14-8-frankenphp`.
 
 Kazdy build ma navic neprepisovatelny tag s datem buildu (UTC):
 `<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Ten je
@@ -278,6 +281,38 @@ docker exec <projekt>_php cat /tmp/php-profile-$name.txt
 ```
 
 Projekt s vlastnim `auto_prepend_file` (v `conf.d` nebo poolu) image prepise a profilovani nema.
+
+## FrankenPHP
+
+Varianta `-frankenphp` stavi stejny runtime (ini, `disable_functions`, rozsireni, dma, SBOM) nad
+oficialnim `dunglas/frankenphp:<verze>-php<PHP>-trixie` misto `php:*`. PHP je v ni **ZTS**
+(vlaknove), rozsireni projektu instaluje `install-composer-extensions` stejne jako u ostatnich
+variant. Verze FrankenPHP je pripnuta v workflow (`FRANKENPHP_VERSION`), bump = zmena tam.
+
+- **Procesy:** `CMD` je `supervisord -n`. Web (`frankenphp run`) je program image
+  v `/etc/supervisor/base.d`, programy projektu (consumery) do `/etc/supervisor/conf.d/*.conf`
+  jako u `-supervisor`. Bez programu projektu bezi jen web.
+- **Web:** HTTP na `$PORT` (vychozi 8080), bez TLS - TLS a domeny dela proxy pred kontejnerem.
+  Document root `$SERVER_ROOT` (vychozi `/var/www/html/www`), vse, co neni soubor, jde na
+  `index.php` (`php_server`). Komprese zstd/br/gzip, hlavicky `X-Content-Type-Options` a
+  `Referrer-Policy`, teckove soubory 404 (krome `/.well-known/`), bez hlavicky `Server`.
+- **Konfigurace** `/etc/frankenphp/Caddyfile` projekt neprepisuje. Direktivy webu (Mercure,
+  hlavicky, pravidla pro cesty) da do `/etc/frankenphp/site.d/*.caddyfile`, globalni volby do env
+  `CADDY_GLOBAL_OPTIONS` a nastaveni FrankenPHP (`num_threads`, `max_threads`, `worker`) do
+  `FRANKENPHP_CONFIG`. Proxy pred kontejnerem: `TRUSTED_PROXIES` (vychozi privatni rozsahy).
+  `REMOTE_ADDR` je adresa proxy - skutecnou IP klienta bere aplikace z `X-Forwarded-For`
+  (v Nette `http: proxy:`).
+- **Zabezpeceni:** bezi pod neroot uctem s `read_only`, `cap_drop: ALL` a `no-new-privileges`.
+  Binarka nema file capability `cap_net_bind_service` (s `cap_drop: ALL` by ji kernel odmitl
+  spustit), port pod 1024 proto nejde. Zapisovatelny musi byt jen `/tmp` (Caddy tam ma
+  `XDG_CONFIG_HOME` a `XDG_DATA_HOME`, dma spool).
+- **Healthcheck:** `curl` na `http://127.0.0.1:8081/` (jen uvnitr kontejneru), odpovi PHP vlakno
+  s `healthcheck.php`.
+
+Lokalne (jen architektura stroje):
+
+    docker build --build-arg PHP_VERSION=8.5.14 \
+        --build-arg BASE_IMAGE=dunglas/frankenphp:1.14.2-php8.5.14-trixie --target frankenphp base
 
 ## Composer
 
