@@ -77,7 +77,31 @@ jobs:
             echo "::warning::$tag uz existuje, datove tagy se neprepisuji - preskoceno"
             echo "exists=1" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.exists.outputs.exists != '1'
+      # Druhy pokus za 30 min: build stahuje z Debianu, GitHubu a PECL (install-php-extensions) a vypadek
+      # kterehokoli by jinak odlozil bezpecnostni opravy o tyden. Trvalou chybu neopravi.
+      - id: build1
+        if: steps.exists.outputs.exists != '1'
+        continue-on-error: true
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: base
+          platforms: linux/amd64,linux/arm64
+          target: ${{ (matrix.variant == 'fpm' || matrix.variant == 'cli') && 'app' || matrix.variant }}
+          build-args: |
+            PHP_VERSION=${{ matrix.php }}
+            VARIANT=${{ matrix.variant == 'fpm' && 'fpm' || 'cli' }}
+            BASE_IMAGE=${{ matrix.variant == 'frankenphp' && format('dunglas/frankenphp:{0}-php{1}-trixie', env.FRANKENPHP_VERSION, matrix.php) || format('php:{0}-{1}', matrix.php, matrix.variant == 'fpm' && 'fpm' || 'cli') }}
+          # bez cache: tydenni rebuild musi znovu stahnout apt balicky i base image
+          no-cache: true
+          pull: true
+          push: true
+          tags: |
+            appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-${{ needs.date.outputs.date }}-${{ matrix.variant }}
+            appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-${{ matrix.variant }}
+            appsdevteam/php:${{ matrix.minor }}-${{ matrix.variant }}
+      - if: steps.build1.outcome == 'failure'
+        run: sleep 1800
+      - if: steps.build1.outcome == 'failure'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: base
