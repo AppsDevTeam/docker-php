@@ -152,8 +152,8 @@ RUN install-php-extensions intl opcache pdo_mysql sockets sodium xhprof zip
 COPY install-composer-extensions /usr/local/bin/install-composer-extensions
 
 # Bezpecnostni aktualizace VSECH balicku. Tag base image je pripnuty, ale Debian vydava
-# opravy prubezne a upstream php image se rebuilduje pomaleji - workflow proto image
-# rebuilduje i tydne. MUSI byt az za install-php-extensions, jinak by se netykalo knihoven
+# opravy prubezne a upstream php image se rebuilduje pomaleji - workflow proto denne
+# kontroluje balicky k aktualizaci a pri zmene vyda novy image. MUSI byt az za install-php-extensions, jinak by se netykalo knihoven
 # rozsireni. `upgrade` misto `dist-upgrade` - nikdy nepridava nove balicky, takze nezvrati
 # purge vyse.
 RUN apt-get update && apt-get upgrade -y \
