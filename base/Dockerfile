@@ -133,8 +133,8 @@ RUN mkdir -p /usr/local/etc/php/base.d \
 # Skutecny mlocati skript je v /usr/local/lib, v PATH je wrapper (viz install-php-extensions
 # vedle), ktery kolem nej doinstaluje a zase odstrani $PHPIZE_DEPS a ini novych rozsireni
 # presune do base.d.
-ARG INSTALL_PHP_EXTENSIONS_VERSION=2.13.2
-ARG INSTALL_PHP_EXTENSIONS_SHA256=27fa8d80bd4e22feb9ddcadff1ca40c8f3e8ea942eb2dd8f446ed1afd2f2f0ab
+ARG INSTALL_PHP_EXTENSIONS_VERSION=2.13.4
+ARG INSTALL_PHP_EXTENSIONS_SHA256=2f9a863fcf606b8180893334724f6bd5cb1581fbbe168d433432334d250b3161
 RUN curl --fail -sSL https://github.com/mlocati/docker-php-extension-installer/releases/download/${INSTALL_PHP_EXTENSIONS_VERSION}/install-php-extensions -o /usr/local/lib/install-php-extensions \
 && echo "${INSTALL_PHP_EXTENSIONS_SHA256}  /usr/local/lib/install-php-extensions" | sha256sum -c - \
 && chmod +x /usr/local/lib/install-php-extensions
