@@ -14,6 +14,8 @@
 # - <verze>-<revize>-<YYYYMMDD>-<varianta> - neprepisuje se, obsah image je jednoznacne dany
 #   (datum vydani). Projekty pinuji tenhle.
 # - <verze>-<revize>-<varianta> a <minor>-<varianta> - plovouci, vzdy posledni vydani.
+# - <minor>-<revize>-<varianta> - plovouci rada: posledni vydani bez prechodu na jiny minor nebo revizi.
+#   Patri do kodu projektu (recept), presny datovy tag k ni pri deployi dohleda deploy brana.
 # - <verze>-<revize>-candidate-<varianta> - posledni postaveny kandidat, i nevydany (label
 #   base.digest = zaklad, nad kterym se naposledy stavelo).
 # Bump PHP = zmenit PHP v jobu plan.
@@ -235,6 +237,7 @@ jobs:
             docker buildx imagetools create -t "$tag" \
               -t "appsdevteam/php:${php}-${REVISION}-${variant}" \
               -t "appsdevteam/php:${minor}-${variant}" \
+              -t "appsdevteam/php:${minor}-${REVISION}-${variant}" \
               "appsdevteam/php:${php}-${REVISION}-candidate-${variant}"
             echo "Vydano: $tag" >> "$GITHUB_STEP_SUMMARY"
           done <<< "$variants"

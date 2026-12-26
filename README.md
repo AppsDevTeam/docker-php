@@ -24,7 +24,9 @@ Kazde vydani ma navic neprepisovatelny tag s datem vydani (UTC):
 `<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Ten je
 doporuceny - jen u nej je z nazvu jasne, co v image je, a dva buildy projektu (dva hosty,
 CI a server) dostanou stejny obsah. `<verze PHP>-<revize>-<varianta>` se pri kazdem vydani
-prepise (obsahuje vzdy posledni vydani), stejne jako `<minor>-<varianta>`. V jeden den vznika
+prepise (obsahuje vzdy posledni vydani), stejne jako `<minor>-<varianta>`. Rada
+`<minor>-<revize>-<varianta>` (napr. `8.5-15-fpm`) dostava opravy vcetne novych patch verzi PHP, ale
+nikdy sama neprejde na jiny minor ani revizi. V jeden den vznika
 nejvys jedno vydani kazde varianty - dalsi spusteni workflow ten den variantu, ktera uz datovy
 tag ma, preskoci (datovy tag se neprepisuje). `<verze PHP>-<revize>-candidate-<varianta>` je
 posledni postaveny kandidat, i nevydany - neni pro projekty.
