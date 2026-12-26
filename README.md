@@ -28,24 +28,27 @@ prepise (obsahuje vzdy posledni vydani), stejne jako `<minor>-<varianta>`. Rada
 `<minor>-<revize>-<varianta>` (napr. `8.5-15-fpm`) dostava opravy vcetne novych patch verzi PHP, ale
 nikdy sama neprejde na jiny minor ani revizi. V jeden den vznika
 nejvys jedno vydani kazde varianty - dalsi spusteni workflow ten den variantu, ktera uz datovy
-tag ma, preskoci (datovy tag se neprepisuje). `<verze PHP>-<revize>-candidate-<varianta>` je
-posledni postaveny kandidat, i nevydany - neni pro projekty.
+tag ma, preskoci (datovy tag se neprepisuje) a vyda ji az pristi denni beh.
 
 Nova verze vznika jen pri zmene obsahu, novy datovy tag tedy vzdy znamena opravu nebo zmenu
 (na nej muze navazat automaticke nasazeni). Denni beh (04:00 UTC):
 
 1. Kontrola bez buildu (job `plan`): novy digest zakladniho image (`php:<verze>-fpm|cli`,
-   `dunglas/frankenphp`) proti labelu `org.opencontainers.image.base.digest` kandidata, nebo
-   balicky k aktualizaci ve vydanem image (`apt-get -s upgrade`). Kdyz nic, konec. Nova verze
-   rozsireni z PECL se tu nepozna - prijde s nejblizsim buildem z jineho duvodu.
+   `dunglas/frankenphp`) proti kandidatovi, balicky k aktualizaci ve vydanem image (`apt-get -s upgrade`),
+   nebo commit v `base/`, ktery jeste nevysel. Kdyz nic, konec. Nova verze rozsireni z PECL se tu
+   nepozna - prijde s nejblizsim buildem z jineho duvodu.
 2. Build kandidatu vsech variant; pri selhani druhy pokus za 30 min (vypadek Debianu, GitHubu, PECL).
-3. Porovnani obsahu kazdeho kandidata s vydanym image: verze balicku (`dpkg-query`), rozsireni PHP
-   (`phpversion()`) a `sha256sum /usr/local/bin/*`. Rozdily jdou do souhrnu behu na GitHubu.
-   Pri jakekoli zmene se vydaji **vsechny varianty obou verzi** pod jednim datem (tagy na kandidaty,
-   stejny digest) - recept drzi jedno datum pro varianty i obe linie PHP (`PHP_IMAGE`
-   a `recipes-alt` v `config/.env.skeleton`), chybejici varianta by projekt rozbila.
+3. Porovnani kazdeho kandidata s vydanym image (`.github/content.sh`: verze balicku, rozsireni PHP,
+   `sha256sum /usr/local/bin/*`, a commit `base/`). Rozdily jdou do souhrnu behu na GitHubu. Pri jakekoli
+   zmene se vydaji **vsechny varianty obou verzi** pod jednim datem (tagy na kandidaty, stejny digest) -
+   recept drzi jedno datum pro varianty i obe linie PHP (`PHP_IMAGE` a `recipes-alt` v
+   `config/.env.skeleton`), chybejici varianta by projekt rozbila. Nejdriv datove tagy, pak plovouci.
 
-Push do `master` a rucni spusteni s `force` vydaji i beze zmeny obsahu.
+Kandidati a kopie vydanych image jsou v `ghcr.io/appsdevteam/php-build` (`candidate-*`, `released-*`), ne na
+Docker Hubu: ten ma limit stahovani na ucet a porovnani vsech variant ho vycerpalo uprostred vydani. Z Docker
+Hubu se stahuji jen zakladni image pri buildu, dotazy v `.github/hub.sh` se do limitu nepocitaji.
+
+Rucni spusteni s `force` vyda i beze zmeny.
 
 Bezpecnostni opravy Debianu prinasi nove vydani (do dne od opravy). Projekt na datovem tagu je
 dostane bumpem data - signalem je audit image (trivy apod.), ktery zacne hlasit
