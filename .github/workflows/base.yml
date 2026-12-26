@@ -2,14 +2,25 @@
 # (amd64 + arm64). -supervisor a -composer jsou stejnojmenne stage nad cli runtime, -fpm a -cli
 # stage app.
 #
-# Tydenni rebuild kvuli bezpecnostnim opravam Debianu (`apt-get upgrade` v Dockerfile).
+# Nova verze jen pri zmene obsahu - na novy datovy tag muze navazat automaticke nasazeni, proto nesmi
+# vzniknout bez duvodu. Denni beh nejdriv levne zkontroluje (job plan), jestli je co aktualizovat
+# (novy digest zakladniho image, balicky k `apt-get upgrade` ve vydanem image). Kdyz ano, postavi
+# kandidaty vsech variant (<verze>-<revize>-candidate-<varianta>), porovna jejich obsah s vydanymi
+# (verze balicku, rozsireni PHP, /usr/local/bin) a pri jakekoli zmene vyda VSECHNY varianty obou
+# verzi pod jednim datem - recept drzi jedno datum pro varianty i obe linie PHP (PHP_IMAGE a
+# recipes-alt v config/.env.skeleton adt/recipes), chybejici varianta by projekt rozbila. Push do
+# master a workflow_dispatch s force vydaji vzdy.
 # Tagy:
 # - <verze>-<revize>-<YYYYMMDD>-<varianta> - neprepisuje se, obsah image je jednoznacne dany
-#   (datum buildu). Projekty pinuji tenhle, bezpecnostni oprava = vedomy bump data.
-# - <verze>-<revize>-<varianta> a <minor>-<varianta> - plovouci, vzdy posledni build.
-# Bump PHP = zmenit `php` v matrixu.
+#   (datum vydani). Projekty pinuji tenhle.
+# - <verze>-<revize>-<varianta> a <minor>-<varianta> - plovouci, vzdy posledni vydani.
+# - <minor>-<revize>-<varianta> - plovouci rada: posledni vydani bez prechodu na jiny minor nebo revizi.
+#   Patri do kodu projektu (recept), presny datovy tag k ni pri deployi dohleda deploy brana.
+# - <verze>-<revize>-candidate-<varianta> - posledni postaveny kandidat, i nevydany (label
+#   base.digest = zaklad, nad kterym se naposledy stavelo).
+# Bump PHP = zmenit PHP v jobu plan.
 # Zmena image, ktera muze rozbit projekt (odebrany nastroj, jine chovani), = zvysit REVISION,
-# aby ji tydenni rebuild nepodstrcil projektum pripnutym na predchozi revizi.
+# aby ji nove vydani nepodstrcilo projektum pripnutym na predchozi revizi.
 #
 # Akce jsou pinovane na SHA commitu (verze v komentari) - workflow ma token s pravem push
 # do appsdevteam/php, prevzaty tag akce by jinak podstrcil image vsem projektum. Aktualizace
@@ -26,9 +37,19 @@ on:
       - 'base/**'
       - '.github/workflows/base.yml'
   schedule:
-    # pondeli 04:00 UTC
-    - cron: '0 4 * * 1'
+    # denne 04:00 UTC
+    - cron: '0 4 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Vydat i bez zmeny obsahu'
+        type: boolean
+        default: false
+
+# Kandidat je jeden tag na variantu - dva behy naraz by si ho prepsaly pod rukama
+concurrency:
+  group: base
+  cancel-in-progress: false
 
 env:
   REVISION: 15
@@ -36,29 +57,76 @@ env:
   FRANKENPHP_VERSION: '1.14.2'
 
 jobs:
-  # Datum se pocita jednou za run: kazdy job matrixu by si ho jinak urcil sam a build
-  # pres pulnoc by fpm, cli a composer otagoval ruznymi daty.
-  date:
+  # Matice (verze x varianty se zakladnim image) a datum jednou za run: kazdy job matrixu by si datum
+  # jinak urcil sam a build pres pulnoc by varianty otagoval ruznymi daty.
+  plan:
     runs-on: ubuntu-latest
     outputs:
-      date: ${{ steps.date.outputs.date }}
+      date: ${{ steps.plan.outputs.date }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      build: ${{ steps.plan.outputs.build }}
     steps:
-      - id: date
-        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: plan
+        env:
+          # <verze>:<minor>
+          PHP: '8.4.29:8.4 8.5.14:8.5'
+          VARIANTS: 'fpm cli supervisor composer frankenphp'
+        run: |
+          set -euo pipefail
+          echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          matrix=$(for p in $PHP; do for v in $VARIANTS; do
+            php=${p%%:*}
+            case $v in
+              frankenphp) base="dunglas/frankenphp:${FRANKENPHP_VERSION}-php${php}-trixie" ;;
+              fpm) base="php:${php}-fpm" ;;
+              *) base="php:${php}-cli" ;;
+            esac
+            jq -nc --arg php "$php" --arg minor "${p#*:}" --arg variant "$v" --arg base "$base" \
+              '{php: $php, minor: $minor, variant: $variant, base: $base}'
+          done; done | jq -sc '{include: .}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "build=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Staci prvni duvod - stavi se vzdy vsechny varianty
+          reason=
+          while read -r php variant base; do
+            image="appsdevteam/php:${php}-${REVISION}-${variant}"
+            if ! docker manifest inspect "$image" > /dev/null 2>&1; then
+              reason="$image: zadny vydany image"; break
+            fi
+            digest=$(docker buildx imagetools inspect "$base" --format '{{.Manifest.Digest}}')
+            label=$(docker buildx imagetools inspect "appsdevteam/php:${php}-${REVISION}-candidate-${variant}" \
+              --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.base.digest"}}' 2> /dev/null || true)
+            if [ "$label" != "$digest" ]; then
+              reason="$image: novy $base ($digest)"; break
+            fi
+            upgradable=$(docker run --rm --user 0 --entrypoint sh "$image" -c \
+              'apt-get update -qq > /dev/null && apt-get -s upgrade | sed -n "s/^Inst \([^ ]*\).*/\1/p"')
+            docker rmi -f "$image" > /dev/null
+            if [ -n "$upgradable" ]; then
+              reason="$image: balicky k aktualizaci: $(echo $upgradable)"; break
+            fi
+          done < <(echo "$matrix" | jq -r '.include[] | "\(.php) \(.variant) \(.base)"')
+          if [ -n "$reason" ]; then
+            echo "build=1" >> "$GITHUB_OUTPUT"
+            echo "Build: $reason" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Bez zmeny - neni co aktualizovat" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   build:
-    needs: date
+    needs: plan
+    if: needs.plan.outputs.build == '1'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        php: ['8.4.29', '8.5.14']
-        variant: [fpm, cli, supervisor, composer, frankenphp]
-        include:
-          - php: '8.4.29'
-            minor: '8.4'
-          - php: '8.5.14'
-            minor: '8.5'
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -67,17 +135,12 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      # Datovy tag je neprepisovatelny - druhy build v tentyz den by pod stejnym jmenem
-      # podstrcil jiny obsah. Varianta, ktera ho uz ma, se preskoci (postavi se az dalsi den),
-      # ostatni se postavi - napr. nove pridana varianta hned po pushi.
-      - id: exists
-        run: |
-          tag="appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-${{ needs.date.outputs.date }}-${{ matrix.variant }}"
-          if docker manifest inspect "$tag" > /dev/null 2>&1; then
-            echo "::warning::$tag uz existuje, datove tagy se neprepisuji - preskoceno"
-            echo "exists=1" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.exists.outputs.exists != '1'
+      - id: base
+        run: echo "digest=$(docker buildx imagetools inspect '${{ matrix.base }}' --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+      # Druhy pokus za 30 min: build stahuje z Debianu, GitHubu a PECL (install-php-extensions) a vypadek
+      # kterehokoli by jinak odlozil bezpecnostni opravy. Trvalou chybu neopravi.
+      - id: build1
+        continue-on-error: true
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: base
@@ -86,12 +149,95 @@ jobs:
           build-args: |
             PHP_VERSION=${{ matrix.php }}
             VARIANT=${{ matrix.variant == 'fpm' && 'fpm' || 'cli' }}
-            BASE_IMAGE=${{ matrix.variant == 'frankenphp' && format('dunglas/frankenphp:{0}-php{1}-trixie', env.FRANKENPHP_VERSION, matrix.php) || format('php:{0}-{1}', matrix.php, matrix.variant == 'fpm' && 'fpm' || 'cli') }}
-          # bez cache: tydenni rebuild musi znovu stahnout apt balicky i base image
+            BASE_IMAGE=${{ matrix.base }}
+          labels: |
+            org.opencontainers.image.base.name=${{ matrix.base }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+          # bez cache: build musi znovu stahnout apt balicky i base image
           no-cache: true
           pull: true
           push: true
-          tags: |
-            appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-${{ needs.date.outputs.date }}-${{ matrix.variant }}
-            appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-${{ matrix.variant }}
-            appsdevteam/php:${{ matrix.minor }}-${{ matrix.variant }}
+          tags: appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-candidate-${{ matrix.variant }}
+      - if: steps.build1.outcome == 'failure'
+        run: sleep 1800
+      - if: steps.build1.outcome == 'failure'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: base
+          platforms: linux/amd64,linux/arm64
+          target: ${{ (matrix.variant == 'fpm' || matrix.variant == 'cli') && 'app' || matrix.variant }}
+          build-args: |
+            PHP_VERSION=${{ matrix.php }}
+            VARIANT=${{ matrix.variant == 'fpm' && 'fpm' || 'cli' }}
+            BASE_IMAGE=${{ matrix.base }}
+          labels: |
+            org.opencontainers.image.base.name=${{ matrix.base }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+          no-cache: true
+          pull: true
+          push: true
+          tags: appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-candidate-${{ matrix.variant }}
+
+  # Jen kdyz prosli kandidati vsech variant - vydani je za vsechny naraz (jedno datum v receptu)
+  publish:
+    needs: [plan, build]
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - run: |
+          set -euo pipefail
+          # Obsah = verze balicku, rozsireni PHP (i PECL) a /usr/local/bin (composer, cachetool,
+          # frankenphp). Datum buildu ani digest se nepocitaji - stejny obsah neni duvod k vydani.
+          cat > content.sh <<'EOF'
+          dpkg-query -W -f '${Package} ${Version}\n'
+          if command -v php > /dev/null; then
+            php -r 'foreach (get_loaded_extensions() as $e) { echo $e, " ", phpversion($e), "\n"; }'
+          fi
+          sha256sum /usr/local/bin/* 2> /dev/null || true
+          EOF
+          content() {
+            docker pull -q "$1" > /dev/null
+            docker run --rm --user 0 -v "$PWD/content.sh:/content.sh:ro" --entrypoint sh "$1" /content.sh
+            docker rmi -f "$1" > /dev/null
+          }
+          variants=$(echo '${{ needs.plan.outputs.matrix }}' | jq -r '.include[] | "\(.php) \(.minor) \(.variant)"')
+          changed=0
+          while read -r php minor variant; do
+            image="appsdevteam/php:${php}-${REVISION}-${variant}"
+            content "appsdevteam/php:${php}-${REVISION}-candidate-${variant}" > candidate.txt
+            # Jen chybejici tag = prvni vydani; jinou chybu stazeni (vypadek, limit) nebrat jako zmenu
+            if docker manifest inspect "$image" > /dev/null 2>&1; then
+              content "$image" > current.txt
+              diff current.txt candidate.txt > changes.txt || true
+            else
+              echo "zadny vydany image" > changes.txt
+            fi
+            if [ -s changes.txt ]; then
+              changed=1
+              { echo "### $image"; echo '```'; cat changes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done <<< "$variants"
+          if [ "$changed" = 0 ] && [ "$GITHUB_EVENT_NAME" != push ] && [ "${{ inputs.force }}" != true ]; then
+            echo "Kandidati maji stejny obsah jako vydane image - nevydano" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Datovy tag je neprepisovatelny - varianta, ktera ho dnes uz ma, se preskoci (vyda se az dalsi
+          # den), ostatni se vydaji - napr. nove pridana varianta hned po pushi
+          date=${{ needs.plan.outputs.date }}
+          while read -r php minor variant; do
+            tag="appsdevteam/php:${php}-${REVISION}-${date}-${variant}"
+            if docker manifest inspect "$tag" > /dev/null 2>&1; then
+              echo "::warning::$tag uz existuje, datove tagy se neprepisuji - preskoceno"
+              continue
+            fi
+            docker buildx imagetools create -t "$tag" \
+              -t "appsdevteam/php:${php}-${REVISION}-${variant}" \
+              -t "appsdevteam/php:${minor}-${variant}" \
+              -t "appsdevteam/php:${minor}-${REVISION}-${variant}" \
+              "appsdevteam/php:${php}-${REVISION}-candidate-${variant}"
+            echo "Vydano: $tag" >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$variants"

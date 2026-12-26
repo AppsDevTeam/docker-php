@@ -20,22 +20,41 @@ Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`
   kontejner (viz FrankenPHP nize). Tagy `8.4-frankenphp` / `8.5-frankenphp`, plovouci podle revize
   `8.4.29-8-frankenphp` / `8.5.14-8-frankenphp`.
 
-Kazdy build ma navic neprepisovatelny tag s datem buildu (UTC):
+Kazde vydani ma navic neprepisovatelny tag s datem vydani (UTC):
 `<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Ten je
 doporuceny - jen u nej je z nazvu jasne, co v image je, a dva buildy projektu (dva hosty,
-CI a server) dostanou stejny obsah. `<verze PHP>-<revize>-<varianta>` se pri kazdem buildu
-prepise (obsahuje vzdy posledni build), stejne jako `<minor>-<varianta>`. V jeden den vznika
-nejvys jeden build kazde varianty - dalsi spusteni workflow ten den variantu, ktera uz datovy
-tag ma, preskoci (datovy tag se neprepisuje).
+CI a server) dostanou stejny obsah. `<verze PHP>-<revize>-<varianta>` se pri kazdem vydani
+prepise (obsahuje vzdy posledni vydani), stejne jako `<minor>-<varianta>`. Rada
+`<minor>-<revize>-<varianta>` (napr. `8.5-15-fpm`) dostava opravy vcetne novych patch verzi PHP, ale
+nikdy sama neprejde na jiny minor ani revizi. V jeden den vznika
+nejvys jedno vydani kazde varianty - dalsi spusteni workflow ten den variantu, ktera uz datovy
+tag ma, preskoci (datovy tag se neprepisuje). `<verze PHP>-<revize>-candidate-<varianta>` je
+posledni postaveny kandidat, i nevydany - neni pro projekty.
 
-Bezpecnostni opravy Debianu prinasi tydenni rebuild (pondeli). Projekt na datovem tagu je
-dostane vedomym bumpem data - signalem je audit image (trivy apod.), ktery zacne hlasit
+Nova verze vznika jen pri zmene obsahu, novy datovy tag tedy vzdy znamena opravu nebo zmenu
+(na nej muze navazat automaticke nasazeni). Denni beh (04:00 UTC):
+
+1. Kontrola bez buildu (job `plan`): novy digest zakladniho image (`php:<verze>-fpm|cli`,
+   `dunglas/frankenphp`) proti labelu `org.opencontainers.image.base.digest` kandidata, nebo
+   balicky k aktualizaci ve vydanem image (`apt-get -s upgrade`). Kdyz nic, konec. Nova verze
+   rozsireni z PECL se tu nepozna - prijde s nejblizsim buildem z jineho duvodu.
+2. Build kandidatu vsech variant; pri selhani druhy pokus za 30 min (vypadek Debianu, GitHubu, PECL).
+3. Porovnani obsahu kazdeho kandidata s vydanym image: verze balicku (`dpkg-query`), rozsireni PHP
+   (`phpversion()`) a `sha256sum /usr/local/bin/*`. Rozdily jdou do souhrnu behu na GitHubu.
+   Pri jakekoli zmene se vydaji **vsechny varianty obou verzi** pod jednim datem (tagy na kandidaty,
+   stejny digest) - recept drzi jedno datum pro varianty i obe linie PHP (`PHP_IMAGE`
+   a `recipes-alt` v `config/.env.skeleton`), chybejici varianta by projekt rozbila.
+
+Push do `master` a rucni spusteni s `force` vydaji i beze zmeny obsahu.
+
+Bezpecnostni opravy Debianu prinasi nove vydani (do dne od opravy). Projekt na datovem tagu je
+dostane bumpem data - signalem je audit image (trivy apod.), ktery zacne hlasit
 opravitelnou zranitelnost. Plati i pro samotne PHP: image nese SBOM
 `/usr/local/share/sbom/php.cdx.json` (`pkg:bitnami/php@<verze>`), takze `trivy image` hlasi CVE
-PHP opravene v novejsim patchi - oprava je bump verze v matrixu workflow.
+PHP opravene v novejsim patchi - oprava je bump verze v jobu `plan` workflow.
 
 Revize (`REVISION` ve workflow) se zvysuje pri zmene image, ktera muze rozbit projekt
-(odebrany nastroj, jine chovani) - tydenni rebuild s bezpecnostnimi opravami ji nemeni.
+(odebrany nastroj, jine chovani) - vydani s bezpecnostnimi opravami ji nemeni.
 Starsi revize se uz nesestavuji, zustanou zmrazene, dokud projekt neprejde na novou.
 
 Obsahuje:
@@ -72,7 +91,7 @@ Obsahuje:
 - `HEALTHCHECK` php-fpm s watchdogem, ktery zaseknuty FPM restartuje (od revize 8, jen
   `-fpm`) - viz Healthcheck a watchdog php-fpm nize
 - bez gcc/make a hlavicek (`$PHPIZE_DEPS` odstraneny), s aktualnimi bezpecnostnimi
-  opravami Debianu (rebuild kazdy tyden)
+  opravami Debianu (nove vydani pri kazde oprave)
 
 Pouziti v projektu - rozsireni z `ext-*` projektu (composer.json) a vsech balicku
 (composer.lock) instaluje Dockerfile projektu ve dvou stagich (od revize 12, viz Rozsireni
