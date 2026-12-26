@@ -3,21 +3,22 @@
 # stage app.
 #
 # Nova verze jen pri zmene obsahu - na novy datovy tag muze navazat automaticke nasazeni, proto nesmi
-# vzniknout bez duvodu. Denni beh nejdriv levne zkontroluje (job plan), jestli je co aktualizovat
-# (novy digest zakladniho image, balicky k `apt-get upgrade` ve vydanem image). Kdyz ano, postavi
-# kandidaty vsech variant (<verze>-<revize>-candidate-<varianta>), porovna jejich obsah s vydanymi
-# (verze balicku, rozsireni PHP, /usr/local/bin) a pri jakekoli zmene vyda VSECHNY varianty obou
-# verzi pod jednim datem - recept drzi jedno datum pro varianty i obe linie PHP (PHP_IMAGE a
-# recipes-alt v config/.env.skeleton adt/recipes), chybejici varianta by projekt rozbila. Push do
-# master a workflow_dispatch s force vydaji vzdy.
+# vzniknout bez duvodu. Denni beh nejdriv levne zkontroluje (job plan), jestli je co delat: novy digest
+# zakladniho image, balicky k `apt-get upgrade` ve vydanem image, nebo nevydany commit v base/. Kdyz ano,
+# postavi kandidaty vsech variant, porovna jejich obsah s vydanymi (.github/content.sh) a pri jakekoli zmene
+# vyda VSECHNY varianty obou verzi pod jednim datem - recept drzi jedno datum pro varianty i obe linie PHP
+# (PHP_IMAGE a recipes-alt v config/.env.skeleton adt/recipes), chybejici varianta by projekt rozbila.
+# workflow_dispatch s force vyda vzdy.
+# Kandidati a kopie vydanych jsou v ghcr.io/appsdevteam/php-build (tagy candidate-* a released-*): porovnani
+# vsech variant stahne desitky image a Docker Hub ma limit stahovani na ucet (26. 12. 2026 na nem vydani
+# skoncilo v pulce). Na Docker Hub jdou jen hotove tagy, z nej jen zakladni image. Kandidat i vydany nesou
+# v labelech zakladni image a commit base/, ze ktereho vznikly.
 # Tagy:
 # - <verze>-<revize>-<YYYYMMDD>-<varianta> - neprepisuje se, obsah image je jednoznacne dany
 #   (datum vydani). Projekty pinuji tenhle.
 # - <verze>-<revize>-<varianta> a <minor>-<varianta> - plovouci, vzdy posledni vydani.
 # - <minor>-<revize>-<varianta> - plovouci rada: posledni vydani bez prechodu na jiny minor nebo revizi.
 #   Patri do kodu projektu (recept), presny datovy tag k ni pri deployi dohleda deploy brana.
-# - <verze>-<revize>-candidate-<varianta> - posledni postaveny kandidat, i nevydany (label
-#   base.digest = zaklad, nad kterym se naposledy stavelo).
 # Bump PHP = zmenit PHP v jobu plan.
 # Zmena image, ktera muze rozbit projekt (odebrany nastroj, jine chovani), = zvysit REVISION,
 # aby ji nove vydani nepodstrcilo projektum pripnutym na predchozi revizi.
@@ -26,7 +27,7 @@
 # do appsdevteam/php, prevzaty tag akce by jinak podstrcil image vsem projektum. Aktualizace
 # navrhuje Dependabot (.github/dependabot.yml).
 #
-# Potrebuje secrets DOCKERHUB_USERNAME a DOCKERHUB_TOKEN (access token s pravem push
+# Do ghcr.io staci token workflow (packages: write). Potrebuje secrets DOCKERHUB_USERNAME a DOCKERHUB_TOKEN (access token s pravem push
 # do organizace appsdevteam).
 name: base
 
@@ -51,8 +52,13 @@ concurrency:
   group: base
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  packages: write
+
 env:
   REVISION: 15
+  WORK: ghcr.io/appsdevteam/php-build
   # Zaklad varianty -frankenphp (dunglas/frankenphp:<verze>-php<PHP>-trixie). Bump = nova verze tady.
   FRANKENPHP_VERSION: '1.14.2'
 
@@ -63,13 +69,18 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       date: ${{ steps.plan.outputs.date }}
+      commit: ${{ steps.plan.outputs.commit }}
       matrix: ${{ steps.plan.outputs.matrix }}
       build: ${{ steps.plan.outputs.build }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - id: plan
         env:
           # <verze>:<minor>
@@ -77,42 +88,52 @@ jobs:
           VARIANTS: 'fpm cli supervisor composer frankenphp'
         run: |
           set -euo pipefail
+          . .github/hub.sh
+          commit=$(git log -1 --format=%H -- base)
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-          matrix=$(for p in $PHP; do for v in $VARIANTS; do
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          matrix=
+          for p in $PHP; do for v in $VARIANTS; do
             php=${p%%:*}
             case $v in
               frankenphp) base="dunglas/frankenphp:${FRANKENPHP_VERSION}-php${php}-trixie" ;;
               fpm) base="php:${php}-fpm" ;;
               *) base="php:${php}-cli" ;;
             esac
-            jq -nc --arg php "$php" --arg minor "${p#*:}" --arg variant "$v" --arg base "$base" \
-              '{php: $php, minor: $minor, variant: $variant, base: $base}'
-          done; done | jq -sc '{include: .}')
+            digest=$(hub_digest "$base")
+            matrix+=$(jq -nc --arg php "$php" --arg minor "${p#*:}" --arg variant "$v" --arg base "$base" --arg digest "$digest" \
+              '{php: $php, minor: $minor, variant: $variant, base: $base, digest: $digest}')
+          done; done
+          matrix=$(jq -sc '{include: .}' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then
             echo "build=1" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          label() { # <tag> <label>
+            docker buildx imagetools inspect "$WORK:$1" --format "{{index (index .Image \"linux/amd64\").Config.Labels \"$2\"}}"
+          }
           # Staci prvni duvod - stavi se vzdy vsechny varianty
           reason=
-          while read -r php variant base; do
-            image="appsdevteam/php:${php}-${REVISION}-${variant}"
-            if ! docker manifest inspect "$image" > /dev/null 2>&1; then
-              reason="$image: zadny vydany image"; break
+          while read -r php variant base digest; do
+            name="${php}-${REVISION}-${variant}"
+            if ! docker manifest inspect "$WORK:released-$name" > /dev/null 2>&1; then
+              reason="$name: zadny vydany image"; break
             fi
-            digest=$(docker buildx imagetools inspect "$base" --format '{{.Manifest.Digest}}')
-            label=$(docker buildx imagetools inspect "appsdevteam/php:${php}-${REVISION}-candidate-${variant}" \
-              --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.base.digest"}}' 2> /dev/null || true)
-            if [ "$label" != "$digest" ]; then
-              reason="$image: novy $base ($digest)"; break
+            if [ "$(label "released-$name" org.opencontainers.image.revision)" != "$commit" ]; then
+              reason="$name: nevydany commit $commit"; break
             fi
-            upgradable=$(docker run --rm --user 0 --entrypoint sh "$image" -c \
-              'apt-get update -qq > /dev/null && apt-get -s upgrade | sed -n "s/^Inst \([^ ]*\).*/\1/p"')
-            docker rmi -f "$image" > /dev/null
+            # Proti kandidatovi, ne vydanemu: novy zaklad se stejnym obsahem se nevyda a stavel by se kazdy den
+            if [ "$(label "candidate-$name" org.opencontainers.image.base.digest)" != "$digest" ]; then
+              reason="$name: novy $base ($digest)"; break
+            fi
+            upgradable=$(docker run --rm --user 0 --entrypoint sh "$WORK:released-$name" -c \
+              'apt-get update -qq > /dev/null && apt-get -s upgrade | sed -n "s/^Inst \([^ ]*\).*/\1/p"' < /dev/null)
+            docker rmi -f "$WORK:released-$name" > /dev/null
             if [ -n "$upgradable" ]; then
-              reason="$image: balicky k aktualizaci: $(echo $upgradable)"; break
+              reason="$name: balicky k aktualizaci: $(echo $upgradable)"; break
             fi
-          done < <(echo "$matrix" | jq -r '.include[] | "\(.php) \(.variant) \(.base)"')
+          done < <(jq -r '.include[] | "\(.php) \(.variant) \(.base) \(.digest)"' <<< "$matrix")
           if [ -n "$reason" ]; then
             echo "build=1" >> "$GITHUB_OUTPUT"
             echo "Build: $reason" >> "$GITHUB_STEP_SUMMARY"
@@ -135,8 +156,11 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: base
-        run: echo "digest=$(docker buildx imagetools inspect '${{ matrix.base }}' --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       # Druhy pokus za 30 min: build stahuje z Debianu, GitHubu a PECL (install-php-extensions) a vypadek
       # kterehokoli by jinak odlozil bezpecnostni opravy. Trvalou chybu neopravi.
       - id: build1
@@ -152,12 +176,13 @@ jobs:
             BASE_IMAGE=${{ matrix.base }}
           labels: |
             org.opencontainers.image.base.name=${{ matrix.base }}
-            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+            org.opencontainers.image.base.digest=${{ matrix.digest }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
           # bez cache: build musi znovu stahnout apt balicky i base image
           no-cache: true
           pull: true
           push: true
-          tags: appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-candidate-${{ matrix.variant }}
+          tags: ${{ env.WORK }}:candidate-${{ matrix.php }}-${{ env.REVISION }}-${{ matrix.variant }}
       - if: steps.build1.outcome == 'failure'
         run: sleep 1800
       - if: steps.build1.outcome == 'failure'
@@ -172,11 +197,12 @@ jobs:
             BASE_IMAGE=${{ matrix.base }}
           labels: |
             org.opencontainers.image.base.name=${{ matrix.base }}
-            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+            org.opencontainers.image.base.digest=${{ matrix.digest }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
           no-cache: true
           pull: true
           push: true
-          tags: appsdevteam/php:${{ matrix.php }}-${{ env.REVISION }}-candidate-${{ matrix.variant }}
+          tags: ${{ env.WORK }}:candidate-${{ matrix.php }}-${{ env.REVISION }}-${{ matrix.variant }}
 
   # Jen kdyz prosli kandidati vsech variant - vydani je za vsechny naraz (jedno datum v receptu)
   publish:
@@ -184,60 +210,90 @@ jobs:
     if: needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - run: |
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - env:
+          DATE: ${{ needs.plan.outputs.date }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          FORCE: ${{ inputs.force }}
+        run: |
           set -euo pipefail
-          # Obsah = verze balicku, rozsireni PHP (i PECL) a /usr/local/bin (composer, cachetool,
-          # frankenphp). Datum buildu ani digest se nepocitaji - stejny obsah neni duvod k vydani.
-          cat > content.sh <<'EOF'
-          dpkg-query -W -f '${Package} ${Version}\n'
-          if command -v php > /dev/null; then
-            php -r 'foreach (get_loaded_extensions() as $e) { echo $e, " ", phpversion($e), "\n"; }'
-          fi
-          sha256sum /usr/local/bin/* 2> /dev/null || true
-          EOF
+          . .github/hub.sh
+          HUB=appsdevteam/php
           content() {
             docker pull -q "$1" > /dev/null
-            docker run --rm --user 0 -v "$PWD/content.sh:/content.sh:ro" --entrypoint sh "$1" /content.sh
+            docker run --rm --user 0 -v "$PWD/.github/content.sh:/content.sh:ro" --entrypoint sh "$1" /content.sh < /dev/null
             docker rmi -f "$1" > /dev/null
           }
-          variants=$(echo '${{ needs.plan.outputs.matrix }}' | jq -r '.include[] | "\(.php) \(.minor) \(.variant)"')
-          changed=0
-          while read -r php minor variant; do
-            image="appsdevteam/php:${php}-${REVISION}-${variant}"
-            content "appsdevteam/php:${php}-${REVISION}-candidate-${variant}" > candidate.txt
-            # Jen chybejici tag = prvni vydani; jinou chybu stazeni (vypadek, limit) nebrat jako zmenu
-            if docker manifest inspect "$image" > /dev/null 2>&1; then
-              content "$image" > current.txt
+          # Tag na hotovy image (stejny digest, nic se nestavi); vypadek registru na chvili vydani nezastavi
+          tag() { # <zdroj> <tag>...
+            local source=$1 args=() try; shift
+            for t in "$@"; do args+=(-t "$t"); done
+            for try in 1 2 3; do
+              docker buildx imagetools create "${args[@]}" "$source" < /dev/null && return
+              echo "::warning::$source: tagovani selhalo ($try/3)"; sleep $((try * 60))
+            done
+            return 1
+          }
+          mapfile -t variants < <(jq -r '.include[] | "\(.php) \(.minor) \(.variant)"' <<< "$MATRIX")
+          publish=${FORCE:-false}
+          for v in "${variants[@]}"; do
+            read -r php minor variant <<< "$v"
+            name="${php}-${REVISION}-${variant}"
+            content "$WORK:candidate-$name" > candidate.txt
+            # Jen chybejici tag = prvni vydani; jinou chybu stazeni nebrat jako zmenu
+            if docker manifest inspect "$WORK:released-$name" > /dev/null 2>&1; then
+              commit=$(docker buildx imagetools inspect "$WORK:released-$name" \
+                --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}')
+              content "$WORK:released-$name" > current.txt
               diff current.txt candidate.txt > changes.txt || true
+              # Zmenu konfigurace v image (php.ini) porovnani obsahu nevidi
+              [ "$commit" = "$COMMIT" ] || echo "commit $commit -> $COMMIT" >> changes.txt
             else
               echo "zadny vydany image" > changes.txt
             fi
             if [ -s changes.txt ]; then
-              changed=1
-              { echo "### $image"; echo '```'; cat changes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              publish=true
+              { echo "### $name"; echo '```'; cat changes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             fi
-          done <<< "$variants"
-          if [ "$changed" = 0 ] && [ "$GITHUB_EVENT_NAME" != push ] && [ "${{ inputs.force }}" != true ]; then
+          done
+          if [ "$publish" != true ]; then
             echo "Kandidati maji stejny obsah jako vydane image - nevydano" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Datovy tag je neprepisovatelny - varianta, ktera ho dnes uz ma, se preskoci (vyda se az dalsi
-          # den), ostatni se vydaji - napr. nove pridana varianta hned po pushi
-          date=${{ needs.plan.outputs.date }}
-          while read -r php minor variant; do
-            tag="appsdevteam/php:${php}-${REVISION}-${date}-${variant}"
-            if docker manifest inspect "$tag" > /dev/null 2>&1; then
-              echo "::warning::$tag uz existuje, datove tagy se neprepisuji - preskoceno"
-              continue
+          # Datovy tag je neprepisovatelny - varianta, ktera ho dnes uz ma, se preskoci (vyda ji pristi denni beh,
+          # released-* zustane na starem commitu a obsahu), ostatni se vydaji - napr. nove pridana varianta
+          todo=()
+          for v in "${variants[@]}"; do
+            read -r php minor variant <<< "$v"
+            if hub_tag_exists "$HUB:${php}-${REVISION}-${DATE}-${variant}"; then
+              echo "::warning::$HUB:${php}-${REVISION}-${DATE}-${variant} uz existuje, datove tagy se neprepisuji - preskoceno"
+            else
+              todo+=("$v")
             fi
-            docker buildx imagetools create -t "$tag" \
-              -t "appsdevteam/php:${php}-${REVISION}-${variant}" \
-              -t "appsdevteam/php:${minor}-${variant}" \
-              -t "appsdevteam/php:${minor}-${REVISION}-${variant}" \
-              "appsdevteam/php:${php}-${REVISION}-candidate-${variant}"
-            echo "Vydano: $tag" >> "$GITHUB_STEP_SUMMARY"
-          done <<< "$variants"
+          done
+          # Nejdriv datove tagy vsech variant, az pak plovouci: preruseni nenecha radu z ruznych vydani
+          for v in "${todo[@]}"; do
+            read -r php minor variant <<< "$v"
+            tag "$WORK:candidate-${php}-${REVISION}-${variant}" "$HUB:${php}-${REVISION}-${DATE}-${variant}"
+            echo "Vydano: $HUB:${php}-${REVISION}-${DATE}-${variant}" >> "$GITHUB_STEP_SUMMARY"
+          done
+          for v in "${todo[@]}"; do
+            read -r php minor variant <<< "$v"
+            tag "$WORK:candidate-${php}-${REVISION}-${variant}" "$HUB:${php}-${REVISION}-${variant}" \
+              "$HUB:${minor}-${variant}" "$HUB:${minor}-${REVISION}-${variant}"
+          done
+          for v in "${todo[@]}"; do
+            read -r php minor variant <<< "$v"
+            name="${php}-${REVISION}-${variant}"
+            tag "$WORK:candidate-$name" "$WORK:released-$name"
+          done
