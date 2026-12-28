@@ -6,7 +6,7 @@
 # vzniknout bez duvodu. Denni beh nejdriv levne zkontroluje (job plan), jestli je co delat: novy digest
 # zakladniho image, balicky k `apt-get upgrade` ve vydanem image, nebo nevydany commit v base/. Kdyz ano,
 # postavi kandidaty vsech variant, porovna jejich obsah s vydanymi (.github/content.sh) a pri jakekoli zmene
-# vyda VSECHNY varianty obou verzi pod jednim datem - recept drzi jedno datum pro varianty i obe linie PHP
+# vyda VSECHNY varianty vsech verzi pod jednim datem - recept drzi jedno datum pro varianty i vsechny linie PHP
 # (PHP_IMAGE a recipes-alt v config/.env.skeleton adt/recipes), chybejici varianta by projekt rozbila.
 # workflow_dispatch s force vyda vzdy.
 # Kandidati a kopie vydanych jsou v ghcr.io/appsdevteam/php-build (tagy candidate-* a released-*): porovnani
@@ -84,7 +84,7 @@ jobs:
       - id: plan
         env:
           # <verze>:<minor>
-          PHP: '8.4.29:8.4 8.5.14:8.5'
+          PHP: '8.3.38:8.3 8.4.29:8.4 8.5.14:8.5'
           VARIANTS: 'fpm cli supervisor composer frankenphp'
         run: |
           set -euo pipefail

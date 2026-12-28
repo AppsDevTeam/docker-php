@@ -4,21 +4,23 @@
 
 Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`. Varianty:
 
-- `-fpm` - web (php-fpm). Tagy `8.4-fpm` / `8.5-fpm`, plovouci podle revize `8.4.29-8-fpm` /
+- `-fpm` - web (php-fpm). Tagy `8.3-fpm` / `8.4-fpm` / `8.5-fpm`, plovouci podle revize `8.3.38-8-fpm` / `8.4.29-8-fpm` /
   `8.5.14-8-fpm`.
-- `-cli` - konzolove procesy bez webu, bez php-fpm. Tagy `8.4-cli` / `8.5-cli`, plovouci
-  podle revize `8.4.29-8-cli` / `8.5.14-8-cli`. Obsahem stejne jako `-fpm`.
+- `-cli` - konzolove procesy bez webu, bez php-fpm. Tagy `8.3-cli` / `8.4-cli` / `8.5-cli`, plovouci
+  podle revize `8.3.38-8-cli` / `8.4.29-8-cli` / `8.5.14-8-cli`. Obsahem stejne jako `-fpm`.
 - `-supervisor` - `-cli` + supervisor pro consumery (background queue apod.). Od revize 13
   s `supervisord.conf` pro neroot ucet (pidfile a socket v `/tmp`); programy projekt mountuje
   do `/etc/supervisor/conf.d` (`*.conf`), vychozi `CMD` je `supervisord -n`. Tagy
-  `8.4-supervisor` / `8.5-supervisor`, plovouci podle revize `8.4.29-8-supervisor` /
+  `8.3-supervisor` / `8.4-supervisor` / `8.5-supervisor`, plovouci podle revize `8.3.38-8-supervisor` / `8.4.29-8-supervisor` /
   `8.5.14-8-supervisor`.
 - `-composer` - `-cli` + composer, git, unzip, jednorazovy kontejner pro `composer install`
-  (viz Composer nize). Tagy `8.4-composer` / `8.5-composer`, plovouci podle revize `8.4.29-8-composer` /
+  (viz Composer nize). Tagy `8.3-composer` / `8.4-composer` / `8.5-composer`, plovouci podle revize `8.3.38-8-composer` / `8.4.29-8-composer` /
   `8.5.14-8-composer`.
 - `-frankenphp` - web a consumery v jednom kontejneru pro platformy, kde aplikace = jeden
-  kontejner (viz FrankenPHP nize). Tagy `8.4-frankenphp` / `8.5-frankenphp`, plovouci podle revize
-  `8.4.29-8-frankenphp` / `8.5.14-8-frankenphp`.
+  kontejner (viz FrankenPHP nize). Tagy `8.3-frankenphp` / `8.4-frankenphp` / `8.5-frankenphp`, plovouci podle revize
+  `8.3.38-8-frankenphp` / `8.4.29-8-frankenphp` / `8.5.14-8-frankenphp`.
+
+Linie 8.3 je jen pro projekty, ktere na 8.4 jeste nemohou - bezpecnostni opravy PHP pro ni konci 31. 12. 2027.
 
 Kazde vydani ma navic neprepisovatelny tag s datem vydani (UTC):
 `<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Ten je
@@ -40,8 +42,8 @@ Nova verze vznika jen pri zmene obsahu, novy datovy tag tedy vzdy znamena opravu
 2. Build kandidatu vsech variant; pri selhani druhy pokus za 30 min (vypadek Debianu, GitHubu, PECL).
 3. Porovnani kazdeho kandidata s vydanym image (`.github/content.sh`: verze balicku, rozsireni PHP,
    `sha256sum /usr/local/bin/*`, a commit `base/`). Rozdily jdou do souhrnu behu na GitHubu. Pri jakekoli
-   zmene se vydaji **vsechny varianty obou verzi** pod jednim datem (tagy na kandidaty, stejny digest) -
-   recept drzi jedno datum pro varianty i obe linie PHP (`PHP_IMAGE` a `recipes-alt` v
+   zmene se vydaji **vsechny varianty vsech verzi** pod jednim datem (tagy na kandidaty, stejny digest) -
+   recept drzi jedno datum pro varianty i vsechny linie PHP (`PHP_IMAGE` a `recipes-alt` v
    `config/.env.skeleton`), chybejici varianta by projekt rozbila. Nejdriv datove tagy, pak plovouci.
 
 Kandidati a kopie vydanych image jsou v `ghcr.io/appsdevteam/php-build` (`candidate-*`, `released-*`), ne na
