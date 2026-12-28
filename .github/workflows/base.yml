@@ -14,8 +14,8 @@
 # skoncilo v pulce). Na Docker Hub jdou jen hotove tagy, z nej jen zakladni image. Kandidat i vydany nesou
 # v labelech zakladni image a commit base/, ze ktereho vznikly.
 # Tagy:
-# - <verze>-<revize>-<YYYYMMDD>-<varianta> - neprepisuje se, obsah image je jednoznacne dany
-#   (datum vydani). Projekty pinuji tenhle.
+# - <verze>-<revize>-<YYYYMMDD>[-<poradi>]-<varianta> - neprepisuje se, obsah image je jednoznacne dany
+#   (datum vydani, druhe vydani tehoz dne ma -2). Projekty pinuji tenhle.
 # - <verze>-<revize>-<varianta> a <minor>-<varianta> - plovouci, vzdy posledni vydani.
 # - <minor>-<revize>-<varianta> - plovouci rada: posledni vydani bez prechodu na jiny minor nebo revizi.
 #   Patri do kodu projektu (recept), presny datovy tag k ni pri deployi dohleda deploy brana.
@@ -270,29 +270,20 @@ jobs:
             echo "Kandidati maji stejny obsah jako vydane image - nevydano" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Datovy tag je neprepisovatelny - varianta, ktera ho dnes uz ma, se preskoci (vyda ji pristi denni beh,
-          # released-* zustane na starem commitu a obsahu), ostatni se vydaji - napr. nove pridana varianta
-          todo=()
-          for v in "${variants[@]}"; do
-            read -r php minor variant <<< "$v"
-            if hub_tag_exists "$HUB:${php}-${REVISION}-${DATE}-${variant}"; then
-              echo "::warning::$HUB:${php}-${REVISION}-${DATE}-${variant} uz existuje, datove tagy se neprepisuji - preskoceno"
-            else
-              todo+=("$v")
-            fi
-          done
+          # Datovy tag je neprepisovatelny, dalsi vydani tehoz dne (i po preruseni v pulce) ma vlastni poradi - jedno pro vsechny varianty
+          DATE=$(release_date "$DATE" $(for v in "${variants[@]}"; do read -r php minor variant <<< "$v"; echo "$HUB:$php-$REVISION-DATE-$variant"; done))
           # Nejdriv datove tagy vsech variant, az pak plovouci: preruseni nenecha radu z ruznych vydani
-          for v in "${todo[@]}"; do
+          for v in "${variants[@]}"; do
             read -r php minor variant <<< "$v"
             tag "$WORK:candidate-${php}-${REVISION}-${variant}" "$HUB:${php}-${REVISION}-${DATE}-${variant}"
             echo "Vydano: $HUB:${php}-${REVISION}-${DATE}-${variant}" >> "$GITHUB_STEP_SUMMARY"
           done
-          for v in "${todo[@]}"; do
+          for v in "${variants[@]}"; do
             read -r php minor variant <<< "$v"
             tag "$WORK:candidate-${php}-${REVISION}-${variant}" "$HUB:${php}-${REVISION}-${variant}" \
               "$HUB:${minor}-${variant}" "$HUB:${minor}-${REVISION}-${variant}"
           done
-          for v in "${todo[@]}"; do
+          for v in "${variants[@]}"; do
             read -r php minor variant <<< "$v"
             name="${php}-${REVISION}-${variant}"
             tag "$WORK:candidate-$name" "$WORK:released-$name"
