@@ -1,6 +1,7 @@
 # Konfigurace varianty -frankenphp. Projekt ji neprepisuje: vlastni direktivy webu da do
 # /etc/frankenphp/site.d/*.caddyfile (napr. mercure, hlavicky, pravidla pro cesty), globalni
-# volby do env CADDY_GLOBAL_OPTIONS a FRANKENPHP_CONFIG (num_threads, max_threads, worker).
+# volby do env CADDY_GLOBAL_OPTIONS a FRANKENPHP_CONFIG (num_threads, max_threads, worker), dalsi
+# weby se stejnymi pravidly (lokalni HTTPS) do /etc/frankenphp/sites.d/*.caddyfile pres `import app`.
 {
 	admin off
 	auto_https off
@@ -8,6 +9,8 @@
 	persist_config off
 
 	servers {
+		# HTTP/3 ne: UDP kontejner nepublikuje a hlavicka Alt-Svc by na nej prohlizec posilala
+		protocols h1 h2
 		# Pred kontejnerem je proxy (nginx-proxy zony) v privatni siti - jen od ni bere klientskou IP
 		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
 		client_ip_headers X-Forwarded-For X-Real-IP
@@ -32,7 +35,7 @@ http://127.0.0.1:8081 {
 	php
 }
 
-:{$PORT} {
+(app) {
 	root * {$SERVER_ROOT}
 
 	# SSE Mercure by komprese drzela v pameti za kazdeho odberatele
@@ -53,5 +56,14 @@ http://127.0.0.1:8081 {
 
 	import /etc/frankenphp/site.d/*.caddyfile
 
-	php_server
+	# volby php_server konkretniho webu: `import app { env JMENO hodnota }`
+	php_server {
+		{block}
+	}
 }
+
+:{$PORT} {
+	import app
+}
+
+import /etc/frankenphp/sites.d/*.caddyfile
