@@ -23,7 +23,8 @@ Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`
 Linie 8.3 je jen pro projekty, ktere na 8.4 jeste nemohou - bezpecnostni opravy PHP pro ni konci 31. 12. 2027.
 
 Kazde vydani ma navic neprepisovatelny tag s datem vydani (UTC):
-`<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Ten je
+`<verze PHP>-<revize>-<YYYYMMDD>-<varianta>`, napr. `8.4.29-8-20261109-fpm`. Dalsi vydani
+tehoz dne ma za datem poradi (`8.4.29-8-20261109-2-fpm`), stejne pro vsechny varianty. Ten je
 doporuceny - jen u nej je z nazvu jasne, co v image je, a dva buildy projektu (dva hosty,
 CI a server) dostanou stejny obsah. `<verze PHP>-<revize>-<varianta>` se pri kazdem vydani
 prepise (obsahuje vzdy posledni vydani), stejne jako `<minor>-<varianta>`. Rada

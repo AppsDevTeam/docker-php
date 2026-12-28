@@ -16,3 +16,15 @@ hub_tag_exists() { # <repo>:<tag>, jina chyba nez 404 skript ukonci
   code=$(curl -sS -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/${1%%:*}/tags/${1#*:}")
   case $code in 200) return 0 ;; 404) return 1 ;; *) echo "Docker Hub: $1 HTTP $code" >&2; exit 1 ;; esac
 }
+
+release_date() { # <datum> <repo>:<tag s DATE misto data>... - datum vydani, ktere jeste zadny z tagu nema: 20261228, druhe vydani dne 20261228-2
+  local day=$1 date=$1 n=1 tag used; shift
+  while :; do
+    used=
+    for tag in "$@"; do
+      if hub_tag_exists "${tag/DATE/$date}"; then used=1; break; fi
+    done
+    [ -n "$used" ] || { echo "$date"; return; }
+    n=$((n + 1)); date="$day-$n"
+  done
+}
