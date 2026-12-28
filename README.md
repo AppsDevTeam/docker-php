@@ -323,13 +323,15 @@ variant. Verze FrankenPHP je pripnuta v workflow (`FRANKENPHP_VERSION`), bump = 
 - **Konfigurace** `/etc/frankenphp/Caddyfile` projekt neprepisuje. Direktivy webu (Mercure,
   hlavicky, pravidla pro cesty) da do `/etc/frankenphp/site.d/*.caddyfile`, globalni volby do env
   `CADDY_GLOBAL_OPTIONS` a nastaveni FrankenPHP (`num_threads`, `max_threads`, `worker`) do
-  `FRANKENPHP_CONFIG`. Proxy pred kontejnerem: `TRUSTED_PROXIES` (vychozi privatni rozsahy).
-  `REMOTE_ADDR` je adresa proxy - skutecnou IP klienta bere aplikace z `X-Forwarded-For`
+  `FRANKENPHP_CONFIG`. Dalsi web se stejnymi pravidly (lokalni HTTPS, testovaci port) da do
+  `/etc/frankenphp/sites.d/*.caddyfile`: `:443 { tls <crt> <key>` a `import app }`, blok za `import app`
+  jsou volby `php_server` (`env JMENO hodnota`). Proxy pred kontejnerem: `TRUSTED_PROXIES`
+  (vychozi privatni rozsahy). `REMOTE_ADDR` je adresa proxy - skutecnou IP klienta bere aplikace z `X-Forwarded-For`
   (v Nette `http: proxy:`).
 - **Zabezpeceni:** bezi pod neroot uctem s `read_only`, `cap_drop: ALL` a `no-new-privileges`.
   Binarka nema file capability `cap_net_bind_service` (s `cap_drop: ALL` by ji kernel odmitl
-  spustit), port pod 1024 proto nejde. Zapisovatelny musi byt jen `/tmp` (Caddy tam ma
-  `XDG_CONFIG_HOME` a `XDG_DATA_HOME`, dma spool).
+  spustit). Port pod 1024 jde jen v siti Dockeru (vychozi `net.ipv4.ip_unprivileged_port_start=0`).
+  Zapisovatelny musi byt jen `/tmp` (Caddy tam ma `XDG_CONFIG_HOME` a `XDG_DATA_HOME`, dma spool).
 - **Healthcheck:** `curl` na `http://127.0.0.1:8081/` (jen uvnitr kontejneru), odpovi PHP vlakno
   s `healthcheck.php`.
 
