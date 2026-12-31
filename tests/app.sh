@@ -165,6 +165,10 @@ equals 'role web' "$web " "$(programs web)"
 equals 'role worker, pocet z prostredi' 'queue:queue_00 RUNNING queue:queue_01 RUNNING queue:queue_02 RUNNING ' "$(programs worker)"
 equals 'prikaz workeru' 'worker queue:consume' "$(docker logs "$prefix-worker" 2>&1 | grep -m1 '^worker')"
 
+workers=$(docker exec -e WORKERS_QUEUE=5 "$prefix-main" app-config workers | grep -E '^(\[|numprocs|command)' | tr '\n' ' ')
+equals 'workery pro platformu' '[program:queue] command=/usr/local/bin/php /var/www/html/bin/console queue:consume numprocs=5 ' "$workers"
+equals 'json pro platformu' '*/5 * * * * queue:process --limit=10 postgres' "$(docker run --rm -i --user 65534:65534 --entrypoint app-config "$image" json - < "$dir/app/app.yml" | jq -r '.crons[0].schedule + " " + .crons[0].command + " " + .relationships.database')"
+
 url=http://127.0.0.1:$(port plain 8080)
 equals 'cizi: IP je adresa spojeni' ne "$(value REMOTE_ADDR "${proxy[@]}" "$url/" | sed 's/^203.0.113.7$/podvrzena/; /podvrzena/!s/.*/ne/')"
 equals 'cizi: hlavicky proxy se neveri' '' "$(value HTTPS "${proxy[@]}" "$url/")$(value HTTP_X_APP_DEBUG_ALLOWED -H 'X-App-Debug-Allowed: 1' "$url/")$(value HTTP_X_APP_PREPROD_ALLOWED -H 'X-App-Preprod-Allowed: 1' "$url/")$(value HTTP_X_FORWARDED_PORT "${proxy[@]}" "$url/")"

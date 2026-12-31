@@ -396,7 +396,8 @@ dev: [mailpit]
 
 - Neznamy klic, jina verze PHP nebo jina varianta, chybejici heslo: kontejner nenastartuje a duvod je v logu.
 - `app-config check [soubor]` jen zkontroluje, `app-config json [soubor]` vypise zkontrolovany obsah - z nej bere
-  platforma `relationships`, `mounts`, `crons` a `packages`, aby format cetlo jedno misto.
+  platforma `relationships`, `mounts`, `crons` a `packages`, aby format cetlo jedno misto. `app-config workers [soubor]` vypise workery jako programy supervisoru: ulozene
+  pri buildu do `/etc/supervisor/conf.d/app-workers.conf` maji prednost pred generovanymi pri startu.
 - `root` v `locations` = soubory nahrane uzivateli: CSP `sandbox`, HTML, SVG a XML jen ke stazeni, `.php` 404. Stejne
   se chova `/data/` webu.
 - Presmerovani domeny neplati na portu 4434 (nezverejnena verze za proxy).
