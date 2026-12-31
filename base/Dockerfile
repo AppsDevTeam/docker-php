@@ -1,5 +1,5 @@
 # Spolecny zaklad PHP pro webove projekty, aby se bezpecnostni opravy nemusely zanaset do
-# kazdeho repozitare zvlast. Tri varianty ze stejneho Dockerfile:
+# kazdeho repozitare zvlast. Varianty ze stejneho Dockerfile:
 # - appsdevteam/php:<verze>-<revize>-fpm - web (php-fpm), stage app s VARIANT=fpm
 # - appsdevteam/php:<verze>-<revize>-cli - consumery a dalsi procesy bez webu (supervisor
 #   apod.), bez php-fpm, stage app s VARIANT=cli
@@ -7,8 +7,9 @@
 #   (cli + supervisor)
 # - appsdevteam/php:<verze>-<revize>-composer - jednorazovy kontejner pro `composer install`,
 #   stage composer (cli + composer, git, unzip)
-# - appsdevteam/php:<verze>-<revize>-frankenphp - web a consumery v jednom kontejneru (FrankenPHP
-#   pod supervisorem), stage frankenphp s BASE_IMAGE=dunglas/frankenphp:<verze>-php<PHP>-trixie
+# - appsdevteam/php:<verze>-<revize>-phpfpm a -frankenphp - web a consumery v jednom kontejneru pod
+#   supervisorem, nastaveni z app.yml projektu. Stage phpfpm (VARIANT=fpm, nginx z appsdevteam/nginx) a
+#   frankenphp (BASE_IMAGE=dunglas/frankenphp:<verze>-php<PHP>-trixie)
 #
 # Verze PHP a varianta se predavaji z workflow (.github/workflows/base.yml), verze je
 # pripnuta na patch kvuli reprodukovatelnosti. Stage se vybira --target (bez nej vznikne
@@ -29,6 +30,8 @@ ARG PHP_VERSION
 ARG VARIANT=fpm
 # -frankenphp stavi nad oficialnim image FrankenPHP (PHP ZTS, jinak stejna struktura jako php:*)
 ARG BASE_IMAGE=php:${PHP_VERSION}-${VARIANT}
+# Webovy server varianty -phpfpm
+ARG NGINX_IMAGE=appsdevteam/nginx:1.31-1
 FROM ${BASE_IMAGE} AS runtime
 
 # Composer, git ani unzip tu nejsou - runtime je nepotrebuje a po pripadnem pruniku by jen
@@ -124,7 +127,8 @@ RUN if [ -f /usr/local/etc/php/conf.d/docker-fpm.ini ]; then \
 # sam (napr. ini podle stage), musi base.d a runtime.d ponechat na zacatku.
 # runtime.d (zakaz funkci, disable-functions.ini) mezi nimi: plati vsude, conf.d projektu ho muze
 # prepsat a install-php-extensions ho pri buildu vynecha.
-ENV PHP_INI_SCAN_DIR=/usr/local/etc/php/base.d:/usr/local/etc/php/runtime.d:/usr/local/etc/php/conf.d
+# /tmp/app/php plni pri startu app-config z app.yml projektu (jen -phpfpm a -frankenphp), jinde neexistuje.
+ENV PHP_INI_SCAN_DIR=/usr/local/etc/php/base.d:/usr/local/etc/php/runtime.d:/tmp/app/php:/usr/local/etc/php/conf.d
 COPY disable-functions.ini /usr/local/etc/php/runtime.d/disable-functions.ini
 RUN mkdir -p /usr/local/etc/php/base.d \
 && mv /usr/local/etc/php/conf.d/*.ini /usr/local/etc/php/base.d/
@@ -185,30 +189,73 @@ FROM runtime AS supervisor
 RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
 && rm -rf /var/lib/apt/lists/*
 COPY supervisord.conf /etc/supervisor/supervisord.conf
+ENV APP_PROGRAMS=/etc/supervisor/conf.d/*.conf
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 
 
-# Varianta -frankenphp: web v jednom procesu (Caddy s PHP, BASE_IMAGE dunglas/frankenphp) pro PaaS,
-# kde aplikace = jeden kontejner. HTTP na $PORT bez TLS (TLS dela proxy pred kontejnerem), dalsi
-# procesy (consumery, Mercure je primo v Caddy) jako programy supervisoru v /etc/supervisor/conf.d.
+# Web a consumery v jednom kontejneru, dve zamenitelne varianty: HTTP na $PORT bez TLS (TLS dela proxy pred
+# kontejnerem), dalsi procesy jako programy supervisoru. Stejne chovani obou hlida tests/app.sh. Projekt ma misto
+# konfigurace serveru app.yml, pri startu z nej app-config vygeneruje /tmp/app (kontejner byva read_only s tmpfs
+# jen na /tmp). ENTRYPOINT, CMD a HEALTHCHECK musi byt az v poslednich stagich: base image FPM a FrankenPHP se lisi.
+
+# nginx vcetne konfigurace z appsdevteam/nginx - jen binarka, moduly brotli a /etc/nginx, knihovny ma base PHP (stejny
+# Debian, `nginx -V` nize build zastavi, kdyby nektera chybela)
+FROM ${NGINX_IMAGE} AS nginx
+
+FROM runtime AS phpfpm
+RUN apt-get update && apt-get install -y --no-install-recommends gettext-base python3-yaml supervisor \
+&& rm -rf /var/lib/apt/lists/*
+COPY --from=nginx /usr/sbin/nginx /usr/sbin/nginx
+COPY --from=nginx /usr/lib/nginx/modules/ngx_http_brotli_filter_module.so /usr/lib/nginx/modules/ngx_http_brotli_static_module.so /usr/lib/nginx/modules/
+COPY --from=nginx /etc/nginx/ /etc/nginx/
+# conf.d a generated sklada app-config v /tmp/app; vlastni pravidla projektu v site.d. nginx neni z balicku, bez SBOM
+# by o nem skener nevedel (viz php.cdx.json vyse). Uzivatel jen pro kontejner spusteny pod rootem.
+RUN rm -rf /etc/nginx/conf.d /etc/nginx/generated \
+&& ln -s /tmp/app/nginx/conf.d /etc/nginx/conf.d \
+&& ln -s /tmp/app/nginx/generated /etc/nginx/generated \
+&& mkdir -p /etc/nginx/site.d /var/log/nginx /var/cache/nginx \
+&& useradd --system --no-create-home --shell /usr/sbin/nologin nginx \
+&& nginx -V \
+&& php -r '$v = $argv[1]; echo json_encode(["bomFormat" => "CycloneDX", "specVersion" => "1.5", "version" => 1, "components" => [["type" => "application", "name" => "nginx", "version" => $v, "purl" => "pkg:bitnami/nginx@$v", "bom-ref" => "pkg:bitnami/nginx@$v"]]], JSON_UNESCAPED_SLASHES);' "$(nginx -v 2>&1 | sed 's|.*/||')" > /usr/local/share/sbom/nginx.cdx.json
+COPY supervisord.conf /etc/supervisor/supervisord.conf
+COPY supervisor-phpfpm.conf /etc/supervisor/base.d/phpfpm.conf
+# Kontejner s webem je ve sdilene siti s proxy: FastCGI dostupne odtud by komukoli v ni spustilo libovolne PHP
+RUN sed -i 's/^listen = 9000$/listen = 127.0.0.1:9000/' /usr/local/etc/php-fpm.base.conf \
+&& grep -qx 'listen = 127.0.0.1:9000' /usr/local/etc/php-fpm.base.conf
+COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
+COPY php-fpm-healthcheck app-config app-entrypoint app-healthcheck /usr/local/bin/
+ENV APP_SERVER=phpfpm \
+	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \
+	PORT=8080 \
+	SERVER_ROOT=/var/www/html/www
+WORKDIR /var/www/html
+HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["app-healthcheck"]
+ENTRYPOINT ["app-entrypoint"]
+CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
+
+
 FROM runtime AS frankenphp
-RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
+RUN apt-get update && apt-get install -y --no-install-recommends python3-yaml supervisor \
 && rm -rf /var/lib/apt/lists/*
 # cap_net_bind_service=ep na binarce: s cap_drop ALL by ji kernel odmitl spustit (capability mimo
 # bounding set), port pod 1024 ale kontejner nepotrebuje
 RUN setcap -r /usr/local/bin/frankenphp
 COPY Caddyfile /etc/frankenphp/Caddyfile
+COPY frankenphp.ini /usr/local/etc/php/base.d/frankenphp.ini
 COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY supervisor-frankenphp.conf /etc/supervisor/base.d/frankenphp.conf
 COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
-# Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu) - kontejner byva read_only
-# s tmpfs jen na /tmp
-ENV XDG_CONFIG_HOME=/tmp/caddy/config \
+COPY app-config app-entrypoint app-healthcheck /usr/local/bin/
+# Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu)
+ENV APP_SERVER=frankenphp \
+	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \
+	XDG_CONFIG_HOME=/tmp/caddy/config \
 	XDG_DATA_HOME=/tmp/caddy/data \
 	PORT=8080 \
 	SERVER_ROOT=/var/www/html/www
 WORKDIR /var/www/html
-HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8081/"]
+HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["app-healthcheck"]
+ENTRYPOINT ["app-entrypoint"]
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 
 

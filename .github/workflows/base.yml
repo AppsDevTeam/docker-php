@@ -1,10 +1,9 @@
-# Build a push appsdevteam/php:<verze>-<revize>-fpm, -cli, -supervisor a -composer na Docker Hub
-# (amd64 + arm64). -supervisor a -composer jsou stejnojmenne stage nad cli runtime, -fpm a -cli
-# stage app.
+# Build a push appsdevteam/php:<verze>-<revize>-fpm, -cli, -supervisor, -composer, -phpfpm a -frankenphp na
+# Docker Hub (amd64 + arm64). -fpm a -cli jsou stage app, ostatni stejnojmenna stage.
 #
 # Nova verze jen pri zmene obsahu - na novy datovy tag muze navazat automaticke nasazeni, proto nesmi
 # vzniknout bez duvodu. Denni beh nejdriv levne zkontroluje (job plan), jestli je co delat: novy digest
-# zakladniho image, balicky k `apt-get upgrade` ve vydanem image, nebo nevydany commit v base/. Kdyz ano,
+# zakladniho image (u -phpfpm i appsdevteam/nginx), balicky k `apt-get upgrade` ve vydanem image, nebo nevydany commit v base/. Kdyz ano,
 # postavi kandidaty vsech variant, porovna jejich obsah s vydanymi (.github/content.sh) a pri jakekoli zmene
 # vyda VSECHNY varianty vsech verzi pod jednim datem - recept drzi jedno datum pro varianty i vsechny linie PHP
 # (PHP_IMAGE a recipes-alt v config/.env.skeleton adt/recipes), chybejici varianta by projekt rozbila.
@@ -57,10 +56,12 @@ permissions:
   packages: write
 
 env:
-  REVISION: 15
+  REVISION: 16
   WORK: ghcr.io/appsdevteam/php-build
   # Zaklad varianty -frankenphp (dunglas/frankenphp:<verze>-php<PHP>-trixie). Bump = nova verze tady.
-  FRANKENPHP_VERSION: '1.14.2'
+  FRANKENPHP_VERSION: '1.14.3'
+  # nginx s konfiguraci pro variantu -phpfpm. Rada, opravy prinese nove vydani nginx (kontroluje job plan)
+  NGINX_IMAGE: appsdevteam/nginx:1.31-1
 
 jobs:
   # Matice (verze x varianty se zakladnim image) a datum jednou za run: kazdy job matrixu by si datum
@@ -72,6 +73,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       matrix: ${{ steps.plan.outputs.matrix }}
       build: ${{ steps.plan.outputs.build }}
+      php: ${{ steps.plan.outputs.php }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -85,27 +87,30 @@ jobs:
         env:
           # <verze>:<minor>
           PHP: '8.3.38:8.3 8.4.29:8.4 8.5.14:8.5'
-          VARIANTS: 'fpm cli supervisor composer frankenphp'
+          VARIANTS: 'fpm cli supervisor composer phpfpm frankenphp'
         run: |
           set -euo pipefail
           . .github/hub.sh
           commit=$(git log -1 --format=%H -- base)
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          nginx_digest=$(hub_digest "$NGINX_IMAGE")
           matrix=
           for p in $PHP; do for v in $VARIANTS; do
             php=${p%%:*}
             case $v in
               frankenphp) base="dunglas/frankenphp:${FRANKENPHP_VERSION}-php${php}-trixie" ;;
-              fpm) base="php:${php}-fpm" ;;
+              fpm|phpfpm) base="php:${php}-fpm" ;;
               *) base="php:${php}-cli" ;;
             esac
             digest=$(hub_digest "$base")
-            matrix+=$(jq -nc --arg php "$php" --arg minor "${p#*:}" --arg variant "$v" --arg base "$base" --arg digest "$digest" \
-              '{php: $php, minor: $minor, variant: $variant, base: $base, digest: $digest}')
+            nginx=; [ "$v" != phpfpm ] || nginx="$NGINX_IMAGE@$nginx_digest"
+            matrix+=$(jq -nc --arg php "$php" --arg minor "${p#*:}" --arg variant "$v" --arg base "$base" --arg digest "$digest" --arg nginx "$nginx" \
+              '{php: $php, minor: $minor, variant: $variant, base: $base, digest: $digest, nginx: $nginx}')
           done; done
           matrix=$(jq -sc '{include: .}' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "php=$(jq -c '[.include[].php] | unique' <<< "$matrix")" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then
             echo "build=1" >> "$GITHUB_OUTPUT"
             exit 0
@@ -115,7 +120,7 @@ jobs:
           }
           # Staci prvni duvod - stavi se vzdy vsechny varianty
           reason=
-          while read -r php variant base digest; do
+          while read -r php variant base digest nginx; do
             name="${php}-${REVISION}-${variant}"
             if ! docker manifest inspect "$WORK:released-$name" > /dev/null 2>&1; then
               reason="$name: zadny vydany image"; break
@@ -127,13 +132,16 @@ jobs:
             if [ "$(label "candidate-$name" org.opencontainers.image.base.digest)" != "$digest" ]; then
               reason="$name: novy $base ($digest)"; break
             fi
+            if [ -n "$nginx" ] && [ "$(label "candidate-$name" com.appsdevteam.nginx)" != "$nginx" ]; then
+              reason="$name: novy $nginx"; break
+            fi
             upgradable=$(docker run --rm --user 0 --entrypoint sh "$WORK:released-$name" -c \
               'apt-get update -qq > /dev/null && apt-get -s upgrade | sed -n "s/^Inst \([^ ]*\).*/\1/p"' < /dev/null)
             docker rmi -f "$WORK:released-$name" > /dev/null
             if [ -n "$upgradable" ]; then
               reason="$name: balicky k aktualizaci: $(echo $upgradable)"; break
             fi
-          done < <(jq -r '.include[] | "\(.php) \(.variant) \(.base) \(.digest)"' <<< "$matrix")
+          done < <(jq -r '.include[] | "\(.php) \(.variant) \(.base) \(.digest) \(.nginx)"' <<< "$matrix")
           if [ -n "$reason" ]; then
             echo "build=1" >> "$GITHUB_OUTPUT"
             echo "Build: $reason" >> "$GITHUB_STEP_SUMMARY"
@@ -172,12 +180,14 @@ jobs:
           target: ${{ (matrix.variant == 'fpm' || matrix.variant == 'cli') && 'app' || matrix.variant }}
           build-args: |
             PHP_VERSION=${{ matrix.php }}
-            VARIANT=${{ matrix.variant == 'fpm' && 'fpm' || 'cli' }}
+            VARIANT=${{ (matrix.variant == 'fpm' || matrix.variant == 'phpfpm') && 'fpm' || 'cli' }}
             BASE_IMAGE=${{ matrix.base }}
+            ${{ matrix.nginx && format('NGINX_IMAGE={0}', matrix.nginx) || '' }}
           labels: |
             org.opencontainers.image.base.name=${{ matrix.base }}
             org.opencontainers.image.base.digest=${{ matrix.digest }}
             org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
+            ${{ matrix.nginx && format('com.appsdevteam.nginx={0}', matrix.nginx) || '' }}
           # bez cache: build musi znovu stahnout apt balicky i base image
           no-cache: true
           pull: true
@@ -193,21 +203,41 @@ jobs:
           target: ${{ (matrix.variant == 'fpm' || matrix.variant == 'cli') && 'app' || matrix.variant }}
           build-args: |
             PHP_VERSION=${{ matrix.php }}
-            VARIANT=${{ matrix.variant == 'fpm' && 'fpm' || 'cli' }}
+            VARIANT=${{ (matrix.variant == 'fpm' || matrix.variant == 'phpfpm') && 'fpm' || 'cli' }}
             BASE_IMAGE=${{ matrix.base }}
+            ${{ matrix.nginx && format('NGINX_IMAGE={0}', matrix.nginx) || '' }}
           labels: |
             org.opencontainers.image.base.name=${{ matrix.base }}
             org.opencontainers.image.base.digest=${{ matrix.digest }}
             org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
+            ${{ matrix.nginx && format('com.appsdevteam.nginx={0}', matrix.nginx) || '' }}
           no-cache: true
           pull: true
           push: true
           tags: ${{ env.WORK }}:candidate-${{ matrix.php }}-${{ env.REVISION }}-${{ matrix.variant }}
 
+  # Varianty s webem musi na stejne pozadavky odpovidat stejne (tests/app.sh)
+  test:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.plan.outputs.php) }}
+        variant: [phpfpm, frankenphp]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: tests/app.sh "$WORK:candidate-${{ matrix.php }}-$REVISION-${{ matrix.variant }}" ${{ matrix.variant }}
+
   # Jen kdyz prosli kandidati vsech variant - vydani je za vsechny naraz (jedno datum v receptu)
   publish:
-    needs: [plan, build]
-    if: needs.build.result == 'success'
+    needs: [plan, build, test]
+    if: needs.test.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

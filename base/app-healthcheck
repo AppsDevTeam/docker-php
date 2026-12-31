@@ -1,0 +1,10 @@
+#!/bin/sh
+# HEALTHCHECK variant -frankenphp a -phpfpm: web odpovi pres PHP. V roli worker web nebezi, staci zivy supervisor.
+if [ "$APP_ROLE" = worker ]; then
+	exec supervisorctl -c /etc/supervisor/supervisord.conf pid > /dev/null
+fi
+if [ "$APP_SERVER" = phpfpm ]; then
+	# vcetne watchdogu zaseknuteho FPM, po SIGTERM ho znovu spusti supervisor
+	php-fpm-healthcheck || exit 1
+fi
+exec curl -fsS -m 2 -o /dev/null http://127.0.0.1:8081/

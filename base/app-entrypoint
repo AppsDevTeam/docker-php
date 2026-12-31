@@ -1,0 +1,7 @@
+#!/bin/sh
+# Start variant -frankenphp a -phpfpm: nastaveni z app.yml projektu (app-config, bez souboru vychozi) do /tmp/app
+# a pak prikaz kontejneru. ENTRYPOINT, ne CMD: platforma prikaz nahrazuje vlastnim spoustenim supervisoru.
+set -e
+app-config generate /tmp/app
+. /tmp/app/env
+exec docker-php-entrypoint "$@"
