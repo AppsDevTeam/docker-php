@@ -371,7 +371,7 @@ def workers(config, env, directory):
             continue
         # Kod 100 = worker skoncit chtel, cokoli jineho ho spusti znovu
         out.append(f'''[program:{name}]
-command=/usr/local/bin/php {directory}/bin/console {worker["command"]}
+command=/usr/local/bin/app-worker /usr/local/bin/php {directory}/bin/console {worker["command"]}
 directory={directory}
 process_name=%(program_name)s_%(process_num)02d
 numprocs={count}

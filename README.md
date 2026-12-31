@@ -401,7 +401,7 @@ dev: [mailpit]
 - `root` v `locations` = soubory nahrane uzivateli: CSP `sandbox`, HTML, SVG a XML jen ke stazeni, `.php` 404. Stejne
   se chova `/data/` webu.
 - Presmerovani domeny neplati na portu 4434 (nezverejnena verze za proxy).
-- Worker, ktery skonci kodem 100, se znovu nespusti, jinak vzdy.
+- Worker, ktery skonci kodem 100, se znovu nespusti, jinak vzdy, nejdriv 5 s po predchozim startu.
 
 ### Chovani webu
 

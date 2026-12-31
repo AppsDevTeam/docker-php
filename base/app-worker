@@ -1,0 +1,11 @@
+#!/bin/sh
+# app-worker <prikaz> - spusti worker, znovu nejdriv 5 s po predchozim startu. Supervisor ho pri startsecs=0 pousti
+# hned: worker, ktery pada pri startu (nedostupna databaze), by vytizil procesor. S vetsim startsecs by zase cekal cim
+# dal dele a nebral by navratovy kod 100.
+last=/tmp/app-worker-$SUPERVISOR_PROCESS_NAME
+if [ -s "$last" ]; then
+	wait=$(($(cat "$last") + 5 - $(date +%s)))
+	if [ "$wait" -gt 0 ] && [ "$wait" -le 5 ]; then sleep "$wait"; fi
+fi
+date +%s > "$last"
+exec "$@"
