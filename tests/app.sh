@@ -175,4 +175,7 @@ equals 'lokalni HTTPS' 'on 443 web.test' "$(value HTTPS "$url/") $(value SERVER_
 equals 'testovaci rezim ne na 443' ne "$(value APP_TEST "$url/" | sed 's/^0*$/ne/')"
 url=https://127.0.0.1:$(port plain 1420)
 equals 'testovaci rezim na 1420' '1 web.test:1420' "$(value APP_TEST "$url/") $(value HTTP_HOST -H 'Host: web.test' "$url/")"
+docker exec "$prefix-plain" php -r 'var_dump(mail("a@example.com", "predmet", "text"));' > "$dir/mail" 2>&1 || true
+equals 'mail v CI se nedoruci, jen ulozi' '1 1' "$(grep -c 'bool(true)' "$dir/mail") $(docker exec "$prefix-plain" sh -c 'grep -l predmet /tmp/mail/*.eml | wc -l')"
+equals 'dma ma vsechny knihovny' 0 "$(docker exec "$prefix-plain" ldd /usr/sbin/dma | grep -c 'not found' || true)"
 [ -z "$failed" ]

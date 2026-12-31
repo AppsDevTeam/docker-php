@@ -1,0 +1,28 @@
+#!/bin/sh
+# /usr/sbin/sendmail (mail() PHP) - na serveru dma, lokalne a v CI (STAGE local / ci) zprava
+# jen do /tmp/mail bez doruceni. Chyby z kodu pusteneho lokalne nebo v CI v produkcnim rezimu
+# (emulace produkce, konzolove prikazy v CI) jinak sly do sdilene schranky chyb, kontaktni
+# formular projektu by poslal e-mail skutecnemu adresatovi.
+# DMA_DELIVER=1 v prostredi kontejneru doruci i tam (zamerny test doruceni).
+# Bez STAGE (kontejner bez env_file) se dorucuje jako dosud - na serveru nesmi posta zmizet.
+set -eu
+
+case "${STAGE-}" in
+	local|ci) ;;
+	*) exec /usr/sbin/dma "$@" ;;
+esac
+
+if [ "${DMA_DELIVER-}" = 1 ]; then
+	exec /usr/sbin/dma "$@"
+fi
+
+# Vypis a zpracovani fronty (mailq, sendmail -q) nic necte ze stdinu - cat nize by visel
+case "${1-}" in
+	-bp|-q*) exec /usr/sbin/dma "$@" ;;
+esac
+
+umask 077
+mkdir -p /tmp/mail
+file=/tmp/mail/$(date -u +%Y%m%dT%H%M%SZ)-$$.eml
+cat > "$file"
+echo "sendmail: STAGE=$STAGE - e-mail nedorucen, ulozen v $file (doruceni: DMA_DELIVER=1)" >&2

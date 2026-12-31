@@ -7,4 +7,4 @@ if command -v php > /dev/null; then
 fi
 # nginx varianty -phpfpm neni z balicku
 [ ! -x /usr/sbin/nginx ] || find /usr/sbin/nginx /etc/nginx -type f -exec sha256sum {} + | sort -k 2
-sha256sum /usr/local/bin/* 2> /dev/null || true
+sha256sum /usr/sbin/dma /usr/sbin/sendmail /usr/local/bin/* 2> /dev/null || true
