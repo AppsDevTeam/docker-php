@@ -410,6 +410,9 @@ dev: [mailpit]
 - Spousti se **jen `index.php`**, jiny `.php` je 404. Co neni soubor, dostane aplikace. Teckove soubory 404 (krome
   `/.well-known/`).
 - Statika: cache na rok, komprese br/gzip vcetne predkomprimovanych `.br` a `.gz`.
+- Odpoved PHP s `Cache-Control: no-transform` (stahovani s `Range`) `-frankenphp` nekomprimuje, nginx v `-phpfpm` hlavicku
+  nezna a komprimuje podle typu obsahu dal.
+- Hash hesla webu (`web.password`) musi byt v `.env` v jednoduchych uvozovkach, Docker Compose by casti za `$` nahradil.
 - `REMOTE_ADDR` je IP klienta, `HTTPS`, `SERVER_PORT` a `HTTP_HOST` podle adresy, kterou otevrel. Bere se z hlavicek proxy, jen
   kdyz spojeni prislo z `TRUSTED_PROXIES` (vychozi privatni rozsahy, lepe presna adresa). `X-App-Debug-Allowed` a
   `X-App-Preprod-Allowed` od kohokoli jineho se zahodi.
