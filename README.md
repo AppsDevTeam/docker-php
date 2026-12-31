@@ -1,6 +1,6 @@
 # docker-php
 
-## appsdevteam/php:&lt;verze&gt;-fpm, -cli, -supervisor, -composer a -frankenphp
+## appsdevteam/php:&lt;verze&gt;-fpm, -cli, -supervisor, -composer, -phpfpm a -frankenphp
 
 Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`. Varianty:
 
@@ -16,9 +16,9 @@ Spolecny zaklad PHP pro webove projekty, platformy `linux/amd64` a `linux/arm64`
 - `-composer` - `-cli` + composer, git, unzip, jednorazovy kontejner pro `composer install`
   (viz Composer nize). Tagy `8.3-composer` / `8.4-composer` / `8.5-composer`, plovouci podle revize `8.3.38-8-composer` / `8.4.29-8-composer` /
   `8.5.14-8-composer`.
-- `-frankenphp` - web a consumery v jednom kontejneru pro platformy, kde aplikace = jeden
-  kontejner (viz FrankenPHP nize). Tagy `8.3-frankenphp` / `8.4-frankenphp` / `8.5-frankenphp`, plovouci podle revize
-  `8.3.38-8-frankenphp` / `8.4.29-8-frankenphp` / `8.5.14-8-frankenphp`.
+- `-phpfpm` (nginx + php-fpm) a `-frankenphp` - web a consumery v jednom kontejneru, nastaveni z `app.yml`
+  projektu (viz Web a consumery v jednom kontejneru nize). Navenek se chovaji stejne, projekt si jen vybere.
+  Tagy stejne jako u ostatnich, napr. `8.5-phpfpm`, `8.5-16-frankenphp`. Pozor na `-fpm`: to je jen php-fpm bez nginx.
 
 Linie 8.3 je jen pro projekty, ktere na 8.4 jeste nemohou - bezpecnostni opravy PHP pro ni konci 31. 12. 2027.
 
@@ -37,11 +37,12 @@ Nova verze vznika jen pri zmene obsahu, novy datovy tag tedy vzdy znamena opravu
 (na nej muze navazat automaticke nasazeni). Denni beh (04:00 UTC):
 
 1. Kontrola bez buildu (job `plan`): novy digest zakladniho image (`php:<verze>-fpm|cli`,
-   `dunglas/frankenphp`) proti kandidatovi, balicky k aktualizaci ve vydanem image (`apt-get -s upgrade`),
+   `dunglas/frankenphp`) a `appsdevteam/nginx` proti kandidatovi, balicky k aktualizaci ve vydanem image (`apt-get -s upgrade`),
    nebo commit v `base/`, ktery jeste nevysel. Kdyz nic, konec. Nova verze rozsireni z PECL se tu
    nepozna - prijde s nejblizsim buildem z jineho duvodu.
 2. Build kandidatu vsech variant; pri selhani druhy pokus za 30 min (vypadek Debianu, GitHubu, PECL).
-3. Porovnani kazdeho kandidata s vydanym image (`.github/content.sh`: verze balicku, rozsireni PHP,
+3. Testy variant s webem (`tests/app.sh`), chyba vydani zastavi.
+4. Porovnani kazdeho kandidata s vydanym image (`.github/content.sh`: verze balicku, rozsireni PHP,
    `sha256sum /usr/local/bin/*`, a commit `base/`). Rozdily jdou do souhrnu behu na GitHubu. Pri jakekoli
    zmene se vydaji **vsechny varianty vsech verzi** pod jednim datem (tagy na kandidaty, stejny digest) -
    recept drzi jedno datum pro varianty i vsechny linie PHP (`PHP_IMAGE` a `recipes-alt` v
@@ -70,16 +71,25 @@ Obsahuje:
   a prikazy poustel pres eval, adt/make 1.1 ho uz nespousti)
 - `dma` jako `sendmail` - `mail()` doruci primo na MX prijemce, bez API a klice. Jen na
   chybove e-maily (adt/error-logger), bezna posta projektu patri do `adt/mailer`.
-  Projekt `sendmail_path` nenastavuje (vychozi `/usr/sbin/sendmail -t -i` je dma)
+  Projekt `sendmail_path` nenastavuje (vychozi `/usr/sbin/sendmail -t -i` je dma, od revize 16
+  pres skript, ktery lokalne a v CI nedorucuje - viz *E-maily lokalne a v CI* nize).
   Spool je v `/tmp`, kontejner proto potrebuje zapisovatelny `/tmp` (u `read_only` tmpfs).
-  Od revize 15 se k MX pripojuje s oportunistickym STARTTLS (`SECURETRANSFER`, `STARTTLS`,
-  `OPPORTUNISTIC_TLS` v `/etc/dma/dma.conf`): kdyz MX STARTTLS nabidne, jde e-mail sifrovane,
-  MX bez STARTTLS ho dostane dal nesifrovane. Drive dma TLS nepouzival vubec a chybove
-  e-maily (BlueScreen v priloze) sly v cistem textu. Certifikat MX dma neoveruje (sifrovani
-  proti odposlechu, ne proti aktivnimu utocnikovi) a MX, ktery STARTTLS nabidne, ale handshake
-  s nim selze (napr. jen stare verze TLS), doruceni odlozi - nesifrovane ho neobejde.
-  Po prechodu na revizi 15 sledovat spool v `/tmp` (odlozene zpravy) u projektu, jejichz MX nabizi STARTTLS
-  jen se starymi verzemi TLS.
+  Od revize 16 dma 0.14 (ze zdrojaku, Debian trixie ma 0.13) s **povinnym TLS a overenim
+  certifikatu** (`SECURETRANSFER`, `STARTTLS`, `VERIFYCERT` v `/etc/dma/dma.conf`, viz
+  `base/dma.conf`): MX musi nabidnout STARTTLS a certifikat platny proti systemovym CA
+  (`ca-certificates`) a vydany na jmeno MX z DNS. Jinak dma doruceni odlozi a zkousi ho znovu
+  (az 5 dni, fronta v `/tmp` restart kontejneru nepreziva) - nesifrovane ani podvrzenemu
+  serveru posta neodejde. Revize 15 mela oportunisticke STARTTLS bez overeni certifikatu
+  (utocnik na trase mohl STARTTLS odstranit nebo podvrhnout certifikat), starsi revize TLS
+  nepouzivaly vubec. Zbyva DNS: jmeno MX se bere z neautentizovaneho dotazu na MX zaznam,
+  utocnik, ktery podvrhne i DNS odpoved, muze postu presmerovat na server s platnym
+  certifikatem pro jine jmeno.
+  Pred prechodem na revizi 16 overit, ze MX prijemcu (chybove e-maily, `mail()` projektu)
+  nabizi STARTTLS s platnym certifikatem na sve jmeno (`openssl s_client -starttls smtp
+  -connect <mx>:25 -servername <mx> -verify_hostname <mx> -verify_return_error`) - jinak posta
+  neodejde. Kazda odlozena zprava drzi v kontejneru jeden spici proces dma (az 5 dni), pri
+  trvale nedorucitelnem MX se tak blizi `pids_limit` kontejneru; po prechodu sledovat spool
+  v `/tmp` (`Q*` / `M*` soubory).
 - rozsireni `intl`, `opcache`, `pdo_mysql`, `sockets`, `sodium`, `xhprof` (od revize 9, jen pro
   profilovani nize), `zip`
 - `/usr/local/etc/php/php.ini` s vychozimi hodnotami: `opcache.interned_strings_buffer=64`
@@ -307,39 +317,134 @@ docker exec <projekt>_php cat /tmp/php-profile-$name.txt
 
 Projekt s vlastnim `auto_prepend_file` (v `conf.d` nebo poolu) image prepise a profilovani nema.
 
-## FrankenPHP
+### E-maily lokalne a v CI (od revize 16)
 
-Varianta `-frankenphp` stavi stejny runtime (ini, `disable_functions`, rozsireni, dma, SBOM) nad
-oficialnim `dunglas/frankenphp:<verze>-php<PHP>-trixie` misto `php:*`. PHP je v ni **ZTS**
-(vlaknove), rozsireni projektu instaluje `install-composer-extensions` stejne jako u ostatnich
-variant. Verze FrankenPHP je pripnuta v workflow (`FRANKENPHP_VERSION`), bump = zmena tam.
+`/usr/sbin/sendmail` (a tedy `mail()` PHP) je skript `base/sendmail`, ktery se ridi `STAGE`
+z prostredi kontejneru (`env_file`, stejne jako pool php-fpm):
 
-- **Procesy:** `CMD` je `supervisord -n`. Web (`frankenphp run`) je program image
-  v `/etc/supervisor/base.d`, programy projektu (consumery) do `/etc/supervisor/conf.d/*.conf`
-  jako u `-supervisor`. Bez programu projektu bezi jen web.
-- **Web:** HTTP na `$PORT` (vychozi 8080), bez TLS - TLS a domeny dela proxy pred kontejnerem.
-  Document root `$SERVER_ROOT` (vychozi `/var/www/html/www`), vse, co neni soubor, jde na
-  `index.php` (`php_server`). Komprese zstd/br/gzip, hlavicky `X-Content-Type-Options` a
-  `Referrer-Policy`, teckove soubory 404 (krome `/.well-known/`), bez hlavicky `Server`.
-- **Konfigurace** `/etc/frankenphp/Caddyfile` projekt neprepisuje. Direktivy webu (Mercure,
-  hlavicky, pravidla pro cesty) da do `/etc/frankenphp/site.d/*.caddyfile`, globalni volby do env
-  `CADDY_GLOBAL_OPTIONS` a nastaveni FrankenPHP (`num_threads`, `max_threads`, `worker`) do
-  `FRANKENPHP_CONFIG`. Dalsi web se stejnymi pravidly (lokalni HTTPS, testovaci port) da do
-  `/etc/frankenphp/sites.d/*.caddyfile`: `:443 { tls <crt> <key>` a `import app }`, blok za `import app`
-  jsou volby `php_server` (`env JMENO hodnota`). Proxy pred kontejnerem: `TRUSTED_PROXIES`
-  (vychozi privatni rozsahy). `REMOTE_ADDR` je adresa proxy - skutecnou IP klienta bere aplikace z `X-Forwarded-For`
-  (v Nette `http: proxy:`).
-- **Zabezpeceni:** bezi pod neroot uctem s `read_only`, `cap_drop: ALL` a `no-new-privileges`.
-  Binarka nema file capability `cap_net_bind_service` (s `cap_drop: ALL` by ji kernel odmitl
-  spustit). Port pod 1024 jde jen v siti Dockeru (vychozi `net.ipv4.ip_unprivileged_port_start=0`).
-  Zapisovatelny musi byt jen `/tmp` (Caddy tam ma `XDG_CONFIG_HOME` a `XDG_DATA_HOME`, dma spool).
-- **Healthcheck:** `curl` na `http://127.0.0.1:8081/` (jen uvnitr kontejneru), odpovi PHP vlakno
-  s `healthcheck.php`.
+| `STAGE` | Chovani |
+|---|---|
+| `local`, `ci` | e-mail **nedoruci** - ulozi ho do `/tmp/mail/<cas>-<pid>.eml` (jen pro ucet kontejneru), do stderr (`docker logs` / terminal) vypise radek s cestou, `mail()` vrati `true` |
+| `local`, `ci` + `DMA_DELIVER=1` | doruci pres dma jako na serveru (zamerny test doruceni) |
+| cokoli jineho nebo nenastavena | doruci pres dma |
+
+Drive dma dorucoval i lokalne a v CI: kod pusteny v produkcnim rezimu (emulace produkce,
+konzolove prikazy v CI) poslal chybovy e-mail do sdilene schranky a `mail()` projektu (napr.
+kontaktni formular) skutecnemu adresatovi. Bez `STAGE` se dorucuje dal - kontejner na serveru
+bez `env_file` by jinak postu tise zahazoval.
+
+```bash
+docker exec <projekt>_php ls /tmp/mail                      # nedorucene e-maily
+docker exec <projekt>_php cat /tmp/mail/<soubor>.eml
+```
+
+Zamerne doruceni lokalne: `DMA_DELIVER=1` do prostredi kontejneru (`docker/.env`, pak
+`make docker-upd`), jednorazove `docker exec -e DMA_DELIVER=1 <projekt>_php ...`. Projekt
+s vlastnim `sendmail_path` (napr. wrapper na HTTP API) se netyka - `/usr/sbin/sendmail` nevola.
+
+## Web a consumery v jednom kontejneru (-phpfpm a -frankenphp, od revize 16)
+
+Projekt nema konfiguraci webu, PHP ani supervisoru, jen `app.yml` v koreni aplikace (vedle `www/`). Pri kazdem
+startu z nej `app-config` vygeneruje nastaveni do `/tmp/app`. Bez `app.yml` bezi web s vychozimi hodnotami.
+
+| | `-phpfpm` (vychozi) | `-frankenphp` |
+|---|---|---|
+| Web | nginx s konfiguraci z `appsdevteam/nginx` | Caddy, `base/Caddyfile` |
+| PHP | procesy (NTS), `web.threads` = `pm.max_children` | vlakna (ZTS), `web.threads` = `num_threads` |
+| Navic | | Mercure, 103 Early Hints |
+| Vlastni pravidla, ktera `app.yml` neumi | `/etc/nginx/site.d/*.conf` (uroven `server`) | `/etc/frankenphp/site.d/*.caddyfile` |
+
+Stejne chovani hlida `tests/app.sh <image> <phpfpm|frankenphp>`: kazda kontrola plati pro obe varianty. Pravidlo, ktere
+neumi obe, do `app.yml` nepatri.
+
+### app.yml
+
+```yaml
+version: 1
+type: php:8.5-16           # verze PHP (musi sedet s image) a revize image
+server: phpfpm             # nebo frankenphp
+
+packages: [openssh-client] # balicky Debianu
+
+php:                       # volby php.ini
+  memory_limit: 1G
+  allow_functions: [proc_open]   # povoli funkci, kterou image zakazuje
+
+web:
+  threads: 16              # soubezne pozadavky, na stagi prepise WEB_THREADS
+  max_body: 2M             # nejvetsi telo pozadavku, vychozi 100M, vetsi = 413
+  locations:
+    /files: { root: /var/tmp/public, expires: 1y }  # soubor z disku, chybejici dostane aplikace
+    /export: { root: /var/tmp/export, fallback: none }  # chybejici = 404
+    /api/upload: { max_body: 65M }                  # jiny limit pro cestu aplikace
+  redirects:               # 301
+    stara.cz, www.stara.cz: https://www.nova.cz
+    /stare/*: /*
+  password:                # heslo na celou domenu
+    nova.example.cz: WEB_PASSWORD   # promenna s hodnotou <uzivatel>:<bcrypt hash>
+
+workers:                   # php bin/console <command>, pocet na stagi prepise WORKERS_<JMENO>
+  queue: { command: background-queue:consume, count: 2 }
+
+# Zajistuje platforma, image je jen kontroluje:
+relationships: { database: postgres, files: s3 }
+mounts: [data]
+crons:
+  - "*/5 * * * *  session:cleanup"
+dev: [mailpit]
+```
+
+- Neznamy klic, jina verze PHP nebo jina varianta, chybejici heslo: kontejner nenastartuje a duvod je v logu.
+- `app-config check [soubor]` jen zkontroluje, `app-config json [soubor]` vypise zkontrolovany obsah - z nej bere
+  platforma `relationships`, `mounts`, `crons` a `packages`, aby format cetlo jedno misto. `app-config workers [soubor]` vypise workery jako programy supervisoru: ulozene
+  pri buildu do `/etc/supervisor/conf.d/app-workers.conf` maji prednost pred generovanymi pri startu.
+- `root` v `locations` = soubory nahrane uzivateli: CSP `sandbox`, HTML, SVG a XML jen ke stazeni, `.php` 404. Stejne
+  se chova `/data/` webu.
+- Presmerovani domeny neplati na portu 4434 (nezverejnena verze za proxy).
+- Worker, ktery skonci kodem 100, se znovu nespusti, jinak vzdy.
+
+### Chovani webu
+
+- HTTP na `$PORT` (vychozi 8080), bez TLS. Document root `$SERVER_ROOT` (vychozi `/var/www/html/www`), `app.yml` je
+  o uroven vys (jinde: `APP_CONFIG`).
+- Spousti se **jen `index.php`**, jiny `.php` je 404. Co neni soubor, dostane aplikace. Teckove soubory 404 (krome
+  `/.well-known/`).
+- Statika: cache na rok, komprese br/gzip vcetne predkomprimovanych `.br` a `.gz`.
+- `REMOTE_ADDR` je IP klienta, `HTTPS`, `SERVER_PORT` a `HTTP_HOST` podle adresy, kterou otevrel. Bere se z hlavicek proxy, jen
+  kdyz spojeni prislo z `TRUSTED_PROXIES` (vychozi privatni rozsahy, lepe presna adresa). `X-App-Debug-Allowed` a
+  `X-App-Preprod-Allowed` od kohokoli jineho se zahodi.
+- `X-Accel-Redirect` (`X_ACCEL_LOCATION`, `X_ACCEL_ROOT`): soubor posle web misto PHP, vcetne `Range`.
+- `STAGE=local` nebo `ci` a certifikat `/etc/app/tls/selfsigned.{crt,key}`: navic HTTPS na 443 a na 1420 s `APP_TEST=1`.
+
+### Kontejner
+
+- `ENTRYPOINT` (`app-entrypoint`) vygeneruje nastaveni, `CMD` je `supervisord -n`. Programy image v
+  `/etc/supervisor/base.d`, workery z `app.yml` v `/tmp/app/supervisor`, vlastni programy v `/etc/supervisor/conf.d`.
+- `APP_ROLE`: `all` (vychozi), `web` (bez workeru, napr. nezverejnena verze vedle zive), `worker` (jen workery).
+- Bezi pod neroot uctem s `read_only`, `cap_drop: ALL` a `no-new-privileges`, zapisovatelny musi byt jen `/tmp`.
+- `HEALTHCHECK` (`app-healthcheck`): `http://127.0.0.1:8081/` odpovi PHP, u `-phpfpm` navic watchdog FPM. V roli
+  `worker` staci bezici supervisor.
+- `max_execution_time` je u `-frankenphp` 300 s: ZTS meri skutecny cas, ne cas procesoru.
+
+FrankenPHP: verze je pripnuta v workflow (`FRANKENPHP_VERSION`). Globalni volby do env `CADDY_GLOBAL_OPTIONS` a
+`FRANKENPHP_CONFIG` (`num_threads`, `max_threads`, `worker`; ma prednost pred `web.threads`), dalsi web se stejnymi pravidly
+do `/etc/frankenphp/sites.d/*.caddyfile` pres `import app`.
+
+### Prechod -frankenphp na revizi 16
+
+Vlastni soubory v `site.d`, `sites.d` a `conf.d` funguji dal, zmenilo se:
+
+- jiny `.php` soubor nez `index.php` uz se nespusti
+- `REMOTE_ADDR` je klient, ne proxy - `http: proxy:` v Nette nevadi, uz neni potreba
+- staticke soubory maji cache na rok, `/data/` CSP `sandbox`
+- telo pozadavku nad 100 MB je 413
 
 Lokalne (jen architektura stroje):
 
+    docker build --build-arg PHP_VERSION=8.5.14 --build-arg VARIANT=fpm --target phpfpm -t app base
     docker build --build-arg PHP_VERSION=8.5.14 \
-        --build-arg BASE_IMAGE=dunglas/frankenphp:1.14.2-php8.5.14-trixie --target frankenphp base
+        --build-arg BASE_IMAGE=dunglas/frankenphp:1.14.3-php8.5.14-trixie --target frankenphp -t app base
+    tests/app.sh app frankenphp
 
 ## Composer
 

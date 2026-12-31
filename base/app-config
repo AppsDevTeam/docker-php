@@ -1,0 +1,480 @@
+#!/usr/bin/python3 -I
+"""app.yml projektu -> nastaveni kontejneru (varianty -frankenphp a -phpfpm, README *app.yml*).
+
+  app-config check [soubor]     jen kontrola (soubor - = stdin)
+  app-config json [soubor]      zkontrolovany obsah jako JSON - pro platformu (relationships, mounts, crons, packages),
+                                aby format cetlo a kontrolovalo jen jedno misto
+  app-config workers [soubor]   workery jako programy supervisoru - platforma, ktera je pri buildu ulozi do image jako
+                                /etc/supervisor/conf.d/app-workers.conf, ridi jejich spousteni sama
+  app-config generate <adresar> nastaveni webu, PHP a workeru, vola app-entrypoint pri kazdem startu
+
+Neznamy klic je chyba: preklep by se jinak projevil az za provozu jako chybejici ochrana nebo cron."""
+import json
+import os
+import re
+import shutil
+import sys
+
+import yaml
+
+SERVERS = ('phpfpm', 'frankenphp')
+ROLES = ('all', 'web', 'worker')
+# Port nezverejnene verze webu na proxy: presmerovani domen na nem neplati, web se tam kontroluje
+PREPROD_PORT = '4434'
+PRIVATE_RANGES = ['192.168.0.0/16', '172.16.0.0/12', '10.0.0.0/8', '127.0.0.0/8', 'fd00::/8', '::1']
+IMAGE_WORKERS = '/etc/supervisor/conf.d/app-workers.conf'
+DISABLED_FUNCTIONS = '/usr/local/etc/php/runtime.d/disable-functions.ini'
+DEFAULT_MAX_BODY = 100 * 1024 ** 2
+SANDBOX = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'"
+ACTIVE = r'\.(html?|xhtml|svgz?|xml)$'
+CSP_HEADERS = [('Content-Security-Policy', SANDBOX), ('X-Content-Type-Options', 'nosniff'),
+               ('Referrer-Policy', 'strict-origin-when-cross-origin')]
+
+NAME = r'[a-z][a-z0-9-]*'
+HOST = r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+'
+PATH = r'/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*'
+URL = r'https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/?&=%+-]*)?'
+COMMAND = r'[A-Za-z0-9][A-Za-z0-9:_./=@, -]*'
+
+
+class ConfigError(Exception):
+    pass
+
+
+class Loader(yaml.SafeLoader):
+    pass
+
+
+def mapping(loader, node):
+    keys = [loader.construct_object(key, deep=True) for key, _ in node.value]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise ConfigError(f'klic {key} je v app.yml dvakrat')
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+
+
+def fail(where, message):
+    raise ConfigError(f'{where}: {message}')
+
+
+def matches(where, value, pattern, hint):
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        fail(where, f'{value!r} neplati, ma byt {hint}')
+    return value
+
+
+def section(where, value, allowed=None):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        fail(where, 'ma byt mapa klic: hodnota')
+    for key in value:
+        if not isinstance(key, str):
+            fail(where, f'klic {key!r} ma byt text (dat do uvozovek)')
+        if allowed and key not in allowed:
+            fail(where, f'neznamy klic {key}, zna: {", ".join(allowed)}')
+    return value
+
+
+def items(where, value):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        fail(where, 'ma byt seznam')
+    return value
+
+
+def number(where, value, low, high):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        fail(where, f'{value!r} neplati, ma byt cislo {low}-{high}')
+    return value
+
+
+def size(where, value):
+    match = re.fullmatch(r'([1-9][0-9]*)([KMG]?)', str(value))
+    if not match or isinstance(value, bool):
+        fail(where, f'{value!r} neplati, ma byt velikost, napr. 65M')
+    return int(match[1]) * 1024 ** ' KMG'.index(match[2] or ' ')
+
+
+def duration(where, value):
+    match = re.fullmatch(r'([1-9][0-9]*)([smhdy])', str(value))
+    if not match:
+        fail(where, f'{value!r} neplati, ma byt doba, napr. 30d nebo 1y')
+    return int(match[1]) * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'y': 31536000}[match[2]]
+
+
+def parse_web(web):
+    section('web', web, ('threads', 'max_body', 'locations', 'redirects', 'password'))
+    result = {'threads': None, 'max_body': DEFAULT_MAX_BODY, 'locations': {}, 'redirects': [], 'password': {}}
+    if 'threads' in web:
+        result['threads'] = number('web.threads', web['threads'], 1, 512)
+    if 'max_body' in web:
+        result['max_body'] = size('web.max_body', web['max_body'])
+    for path, options in section('web.locations', web.get('locations')).items():
+        where = f'web.locations.{path}'
+        matches(where, path, PATH, 'cesta bez lomitka na konci, napr. /api/upload')
+        section(where, options, ('root', 'fallback', 'expires', 'max_body'))
+        location = {}
+        if 'root' in options:
+            location['root'] = matches(f'{where}.root', options['root'], PATH, 'absolutni cesta')
+        if 'fallback' in options:
+            location['fallback'] = matches(f'{where}.fallback', options['fallback'], 'app|none', 'app nebo none')
+        if 'expires' in options:
+            location['expires'] = duration(f'{where}.expires', options['expires'])
+        if 'max_body' in options:
+            location['max_body'] = size(f'{where}.max_body', options['max_body'])
+            if len(location) > 1:
+                fail(where, 'max_body je pro cestu, kterou vyrizuje aplikace, s root, fallback a expires nejde')
+        if not location:
+            fail(where, 'nic nenastavuje')
+        result['locations'][path] = location
+    seen = set()
+    for source, target in section('web.redirects', web.get('redirects')).items():
+        where = f'web.redirects.{source}'
+        if source.startswith('/'):
+            matches(where, source, PATH + r'(?:/\*)?', 'cesta, napr. /stare nebo /stare/*')
+            pattern = r'/|/\*|' + PATH + r'(?:/\*)?|' + URL + r'(?:/\*)?'
+            matches(where, target, pattern, 'cesta nebo adresa')
+            if target.endswith('/*') and not source.endswith('/*'):
+                fail(where, 'cil s * potrebuje * i ve zdroji')
+            result['redirects'].append({'path': source, 'to': target})
+            continue
+        hosts = [matches(where, host.strip(), HOST, 'domena nebo cesta') for host in source.split(',')]
+        if seen & set(hosts):
+            fail(where, 'domena uz presmerovani ma')
+        seen |= set(hosts)
+        result['redirects'].append({'hosts': hosts, 'to': matches(where, target, URL, 'adresa https://...')})
+    for host, variable in section('web.password', web.get('password')).items():
+        matches(f'web.password.{host}', host, HOST, 'domena')
+        result['password'][host] = matches(f'web.password.{host}', variable, r'[A-Z][A-Z0-9_]*',
+                                           'jmeno promenne s hodnotou <uzivatel>:<bcrypt hash>')
+    return result
+
+
+def parse(text):
+    try:
+        data = yaml.load(text, Loader)
+    except yaml.YAMLError as e:
+        raise ConfigError(f'neplatny YAML: {e}') from None
+    section('app.yml', data, ('version', 'type', 'server', 'packages', 'php', 'web', 'relationships', 'mounts',
+                              'workers', 'crons', 'dev'))
+    data = data or {}
+    if data.get('version') != 1:
+        fail('version', 'ma byt 1')
+    config = {'version': 1}
+    config['type'] = matches('type', data.get('type'), r'php:[0-9]+\.[0-9]+(?:-[0-9]+)?', 'napr. php:8.5-16')
+    config['server'] = matches('server', data.get('server', SERVERS[0]), '|'.join(SERVERS), ' nebo '.join(SERVERS))
+    config['packages'] = [matches('packages', p, r'[a-z0-9][a-z0-9.+-]+', 'jmeno balicku Debianu')
+                          for p in items('packages', data.get('packages'))]
+    config['php'] = {}
+    for key, value in section('php', data.get('php')).items():
+        if key == 'allow_functions':
+            config['php'][key] = [matches('php.allow_functions', f, r'[a-z0-9_]+', 'jmeno funkce') for f in items('php.allow_functions', value)]
+            continue
+        matches('php', key, r'[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*', 'nazev volby php.ini')
+        if key == 'disable_functions':
+            fail('php.disable_functions', 'zakaz drzi image, jednotlive funkce povoluje allow_functions')
+        value = str(int(value)) if isinstance(value, bool) else str(value) if isinstance(value, (int, float)) else value
+        config['php'][key] = matches(f'php.{key}', value, r'[^"\\$\n\r\0{}]*', 'text bez uvozovek, $ a \\')
+    config['web'] = parse_web(section('web', data.get('web')))
+    config['relationships'] = {
+        matches('relationships', name, NAME, 'jmeno'): matches(f'relationships.{name}', service, NAME + r'(?::[0-9.]+)?', 'sluzba, napr. postgres')
+        for name, service in section('relationships', data.get('relationships')).items()}
+    config['mounts'] = [matches('mounts', m, r'(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*', 'cesta od korene aplikace bez .., napr. data')
+                        for m in items('mounts', data.get('mounts'))]
+    config['workers'] = {}
+    for name, options in section('workers', data.get('workers')).items():
+        where = f'workers.{matches("workers", name, NAME, "jmeno")}'
+        section(where, options, ('command', 'count'))
+        config['workers'][name] = {
+            'command': matches(f'{where}.command', (options or {}).get('command'), COMMAND, 'prikaz bin/console'),
+            'count': number(f'{where}.count', (options or {}).get('count', 1), 0, 50)}
+    config['crons'] = []
+    for cron in items('crons', data.get('crons')):
+        match = re.fullmatch(r'((?:[0-9*,/-]+[ \t]+){5})(' + COMMAND + ')', cron) if isinstance(cron, str) else None
+        if not match:
+            fail('crons', f'{cron!r} neplati, ma byt "minuta hodina den mesic den_v_tydnu prikaz"')
+        config['crons'].append({'schedule': ' '.join(match[1].split()), 'command': match[2]})
+    config['dev'] = [matches('dev', d, NAME, 'jmeno sluzby') for d in items('dev', data.get('dev'))]
+    return config
+
+
+def passwords(web, env):
+    """{domena: (uzivatel, hash)}; bez hodnoty web nenastartuje, jinak by zustal bez hesla."""
+    result = {}
+    for host, variable in web['password'].items():
+        match = re.fullmatch(r"([A-Za-z0-9._-]+):(\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53})", env.get(variable, '').strip("'\""))
+        if not match:
+            fail(f'web.password.{host}', f'promenna {variable} chybi nebo neni <uzivatel>:<bcrypt hash>')
+        result[host] = (match[1], match[2].replace('$2b$', '$2y$').replace('$2a$', '$2y$'))
+    return result
+
+
+def path_redirects(web, group):
+    """[(regex nad neupravenym URI, cil)]. Uvodni lomitka zbytku cesty se zahodi: /stare//cizi.cz by jinak
+    presmerovalo na //cizi.cz, tedy na cizi web."""
+    result = []
+    for redirect in web['redirects']:
+        if 'path' not in redirect:
+            continue
+        source, target = redirect['path'], redirect['to']
+        if source.endswith('/*'):
+            regex = '^' + re.escape(source[:-2]) + r'(?:[/\\]+([^?]*))?(\?.*)?$'
+            target = target[:-1] + group(1) + group(2) if target.endswith('/*') else target + group(2)
+        else:
+            regex = '^' + re.escape(source) + r'(\?.*)?$'
+            target += group(1)
+        result.append((regex, target))
+    return result
+
+
+def caddy_hosts(hosts):
+    """Domena s teckou na konci je tataz, Caddy ji ale (na rozdil od nginx) bere jako jinou - obesla by heslo."""
+    return ' '.join(f'{host} {host}.' for host in hosts)
+
+
+def caddy(config, env):
+    web, out = config['web'], []
+    bodies = {path: o['max_body'] for path, o in web['locations'].items() if 'max_body' in o}
+    def paths(path):
+        return f'{path} {path}/*'
+    # request_body se skladaji a plati nejmensi, obecny limit proto cesty s vlastnim vynechava
+    for i, (path, limit) in enumerate([(None, web['max_body']), *bodies.items()]):
+        nested = [p for p in bodies if path is None or p.startswith(path + '/')]
+        matcher = ([f'path {paths(path)}'] if path else ['path *']) + [f'not path {paths(p)}' for p in nested]
+        out += [f'@body{i} {{', *[f'\t{m}' for m in matcher], '}', f'request_body @body{i} {{', f'\tmax_size {limit}', '}']
+    for i, redirect in enumerate(r for r in web['redirects'] if 'hosts' in r):
+        out += [f'@domain{i} {{', f'\thost {caddy_hosts(redirect["hosts"])}', f'\tnot header X-Forwarded-Port {PREPROD_PORT}', '}',
+                f'redir @domain{i} {redirect["to"]} 301']
+    redirects = path_redirects(web, lambda n: f'${{{n}}}')
+    if redirects:
+        out += ['map {http.request.orig_uri} {app_redirect} {', *[f'\t~{regex} "{target}"' for regex, target in redirects],
+                '\tdefault ""', '}', '@moved expression `{app_redirect} != ""`', 'redir @moved {app_redirect} 301']
+    for i, (host, (user, password)) in enumerate(passwords(web, env).items()):
+        out += [f'@password{i} host {caddy_hosts([host])}', f'basic_auth @password{i} {{', f'\t{user} {password}', '}']
+    for i, (path, options) in enumerate(web['locations'].items()):
+        if 'max_body' in options:
+            continue
+        root = options.get('root')
+        out += [f'@files{i} {{', f'\tpath {path}/*', '\tnot path */ */.* *.php', '\tfile {',
+                f'\t\troot {root or "{$SERVER_ROOT}"}', '\t\ttry_files {path}', '\t}', '}', f'handle @files{i} {{']
+        if root:
+            out += [f'\troot * {root}', f'\t@active{i} path_regexp (?i){ACTIVE}',
+                    *[f'\theader {name} "{value}"' for name, value in CSP_HEADERS], f'\theader @active{i} Content-Disposition attachment']
+        if 'expires' in options:
+            out += [f'\theader Cache-Control "max-age={options["expires"]}"']
+        out += ['\tfile_server {', '\t\tprecompressed br gzip', '\t}', '}']
+        if options.get('fallback') == 'none':
+            out += [f'@missing{i} {{', f'\tpath {path}/*', f'\tnot {{', '\t\tfile {', f'\t\t\troot {root or "{$SERVER_ROOT}"}',
+                    '\t\t\ttry_files {path}', '\t\t}', '\t}', '}', f'respond @missing{i} 404']
+    return '\n'.join(out) + '\n'
+
+
+def nginx_files(config, env, target):
+    """(http, server): direktivy urovne http a serveru projektu."""
+    web = config['web']
+    http = ['server {', '\tlisten 127.0.0.1:8081;', '\taccess_log off;', '\tlocation / {', '\t\tfastcgi_pass 127.0.0.1:9000;',
+            '\t\tinclude fastcgi_params;', '\t\tfastcgi_param SCRIPT_FILENAME /usr/local/lib/monitoring/healthcheck.php;', '\t}', '}']
+    server = []
+    domains = [(host, r['to']) for r in web['redirects'] if 'hosts' in r for host in r['hosts']]
+    if domains:
+        http += ['map $host $app_domain_target {', '\tdefault "";', *[f'\t{host} "{to}";' for host, to in domains], '}',
+                 'map $forwarded_port $app_domain_redirect {', '\tdefault $app_domain_target;', f'\t{PREPROD_PORT} "";', '}']
+        server += ['if ($app_domain_redirect) { return 301 $app_domain_redirect; }']
+    redirects = path_redirects(web, lambda n: f'${n}')
+    if redirects:
+        http += ['map $request_uri $app_redirect {', '\tdefault "";', *[f'\t"~{regex}" "{to}";'.replace('\\\\', '\\\\\\\\') for regex, to in redirects], '}']
+        # Location jen s cestou: adresa s portem, na kterem nginx posloucha, by za proxy nefungovala
+        server += ['absolute_redirect off;', 'if ($app_redirect) { return 301 $app_redirect; }']
+    secrets = passwords(web, env)
+    if secrets:
+        http += ['map $host $app_realm {', '\tdefault off;', *[f'\t{host} "Restricted";' for host in secrets], '}',
+                 'map $host $app_htpasswd {', '\tdefault /dev/null;', *[f'\t{host} {target}/htpasswd-{host};' for host in secrets], '}']
+        for host, (user, password) in secrets.items():
+            write(f'{target}/htpasswd-{host}', f'{user}:{password}\n')
+        server += ['auth_basic $app_realm;', 'auth_basic_user_file $app_htpasswd;']
+
+    def headers(values, indent):
+        return [f'{indent}add_header {name} "{value}" always;' for name, value in values]
+    for path, options in web['locations'].items():
+        if 'max_body' in options:
+            for match in (f'= {path}', f'^~ {path}/'):
+                server += [f'location {match} {{', f'\tclient_max_body_size {options["max_body"]};',
+                           '\tinclude /etc/nginx/generated/limit-req.conf;', '\trewrite ^ /index.php break;', '\tinclude /etc/nginx/include/php;', '}']
+            continue
+        fallback = '=404' if options.get('fallback') == 'none' else '/index.php?$args'
+        values = CSP_HEADERS if 'root' in options else CSP_HEADERS[1:]
+        server += [f'location ^~ {path}/ {{', *([f'\troot {options["root"]};'] if 'root' in options else []),
+                   *([f'\texpires {options["expires"]}s;'] if 'expires' in options else []), '\tlog_not_found off;',
+                   f'\ttry_files $uri {fallback};', *headers(values, '\t'), r'	location ~ /\. { return 404; }', r'	location ~* \.php$ { return 404; }']
+        if 'root' in options:
+            server += [f'\tlocation ~* {ACTIVE} {{', f'\t\ttry_files $uri {fallback};', *headers(values, '\t\t'),
+                       '\t\tadd_header Content-Disposition attachment always;', '\t}']
+        server += ['}']
+    server += [r'location ~* \.php$ { return 404; }', 'include /etc/nginx/site.d/*.conf;',
+               '# Chybejici soubor dostane aplikace (stejne jako -frankenphp), pred obecnou location image, ktera vraci 404',
+               r'location ~* \.[a-z0-9]+$ {', '\ttry_files $uri /index.php?$args;', '\tlog_not_found off;', '\texpires 365d;',
+               *headers(CSP_HEADERS[1:], '\t'), '}']
+    return '\n'.join(http) + '\n', '\n'.join(server) + '\n'
+
+
+NGINX_TLS = '''	listen 443 ssl default_server;
+	listen 1420 ssl default_server;
+	http2 on;
+	ssl_certificate {tls}/selfsigned.crt;
+	ssl_certificate_key {tls}/selfsigned.key;
+	ssl_protocols TLSv1.2 TLSv1.3;
+'''
+CADDY_TLS = '''# Testovaci rezim (testovaci databaze) urcuje port, na kterem web sam posloucha, ne hlavicka klienta
+:443 {{
+	tls {tls}/selfsigned.crt {tls}/selfsigned.key
+	import app
+}}
+:1420 {{
+	tls {tls}/selfsigned.crt {tls}/selfsigned.key
+	import app {{
+		env APP_TEST 1
+	}}
+}}
+'''
+
+
+def php_ini(config):
+    php, lines = dict(config['php']), []
+    if 'allow_functions' in php:
+        allowed = php.pop('allow_functions')
+        with open(DISABLED_FUNCTIONS) as f:
+            disabled = re.search(r'^disable_functions=(.*)$', f.read(), re.M)[1].split(',')
+        for function in allowed:
+            if function not in disabled:
+                fail('php.allow_functions', f'{function} zakazana neni')
+        lines.append('disable_functions=' + ','.join(f for f in disabled if f not in allowed))
+    largest = max([config['web']['max_body'], *[o['max_body'] for o in config['web']['locations'].values() if 'max_body' in o]])
+    if largest > DEFAULT_MAX_BODY:
+        php.setdefault('post_max_size', str(largest))
+        php.setdefault('upload_max_filesize', str(largest))
+    return '\n'.join([*lines, *[f'{key}="{value}"' for key, value in php.items()]]) + '\n'
+
+
+def workers(config, env, directory):
+    out = []
+    for name, worker in config['workers'].items():
+        variable = 'WORKERS_' + name.upper().replace('-', '_')
+        count = env.get(variable) or str(worker['count'])
+        if not re.fullmatch(r'[0-9]{1,2}', count):
+            fail(variable, f'{count!r} neplati, ma byt pocet procesu')
+        if count == '0':
+            continue
+        # Kod 100 = worker skoncit chtel, cokoli jineho ho spusti znovu
+        out.append(f'''[program:{name}]
+command=/usr/local/bin/php {directory}/bin/console {worker["command"]}
+directory={directory}
+process_name=%(program_name)s_%(process_num)02d
+numprocs={count}
+autorestart=unexpected
+exitcodes=100
+startretries=999999999
+startsecs=0
+stopwaitsecs=60
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+redirect_stderr=true
+''')
+    return '\n'.join(out)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as f:
+        f.write(text)
+
+
+def generate(target, env):
+    server, role = env['APP_SERVER'], env.get('APP_ROLE') or 'all'
+    if role not in ROLES:
+        fail('APP_ROLE', f'{role!r} neplati, ma byt {", ".join(ROLES)}')
+    root = matches('SERVER_ROOT', env['SERVER_ROOT'], PATH, 'absolutni cesta')
+    directory = os.path.dirname(root)
+    path = env.get('APP_CONFIG') or f'{directory}/app.yml'
+    if os.path.exists(path):
+        config = load(path)
+        if config['server'] != server:
+            fail('server', f'app.yml chce {config["server"]}, image je {server}')
+        version = re.fullmatch(r'php:([0-9.]+)(?:-[0-9]+)?', config['type'])[1]
+        if not env['PHP_VERSION'].startswith(version + '.'):
+            fail('type', f'app.yml chce PHP {version}, image ma {env["PHP_VERSION"]}')
+    elif env.get('APP_CONFIG'):
+        fail('APP_CONFIG', f'{path} neexistuje')
+    else:
+        config = parse(f'{{version: 1, type: "php:0.0", server: {server}}}')
+
+    shutil.rmtree(target, ignore_errors=True)
+    os.makedirs(target)
+    variables = {'APP_PROGRAMS': ' '.join({
+        'web': ['/etc/supervisor/base.d/*.conf'],
+        'worker': ['/etc/supervisor/conf.d/*.conf', f'{target}/supervisor/*.conf'],
+        'all': ['/etc/supervisor/base.d/*.conf', '/etc/supervisor/conf.d/*.conf', f'{target}/supervisor/*.conf']}[role])}
+    write(f'{target}/php/app.ini', php_ini(config))
+    if not os.path.exists(IMAGE_WORKERS):
+        write(f'{target}/supervisor/workers.conf', workers(config, env, directory))
+
+    # Lokalne a v CI konci HTTPS primo v kontejneru, jinde na proxy pred nim
+    tls = '/etc/app/tls'
+    local = env.get('STAGE') in ('local', 'ci') and os.path.exists(f'{tls}/selfsigned.crt')
+    threads = env.get('WEB_THREADS') or config['web']['threads']
+    if threads and not re.fullmatch('[1-9][0-9]{0,2}', str(threads)):
+        fail('WEB_THREADS', f'{threads!r} neplati, ma byt cislo')
+    if server == 'frankenphp':
+        write(f'{target}/caddy/app.caddyfile', caddy(config, env))
+        if local:
+            write(f'{target}/caddy/sites/local.caddyfile', CADDY_TLS.format(tls=tls))
+        if threads and not env.get('FRANKENPHP_CONFIG'):
+            variables['FRANKENPHP_CONFIG'] = f'num_threads {threads}'
+    else:
+        # /etc/nginx/conf.d a /etc/nginx/generated jsou odkazy sem (Dockerfile), kontejner byva read_only
+        os.makedirs(f'{target}/nginx/generated')
+        http, inner = nginx_files(config, env, f'{target}/nginx')
+        write(f'{target}/nginx/conf.d/http/app.conf', http)
+        write(f'{target}/nginx/conf.d/include/app', inner)
+        write(f'{target}/nginx/conf.d/stage/app.conf', 'include /etc/nginx/include/gzip;\nserver {\n'
+              + (NGINX_TLS.format(tls=tls) if local else '') + f'\troot {root};\n\tinclude /etc/nginx/include/common;\n}}\n')
+        proxies = (env.get('TRUSTED_PROXIES') or 'private_ranges').replace(',', ' ').split()
+        variables |= {'NGINX_PORT': env['PORT'], 'NGINX_PHP': '127.0.0.1:9000', 'NGINX_MAX_BODY': str(config['web']['max_body']),
+                      'NGINX_REAL_IP_FROM': ','.join(ip for p in proxies for ip in (PRIVATE_RANGES if p == 'private_ranges' else [p]))}
+        if threads:
+            count = int(threads)
+            variables |= {'PHP_FPM_MAX_CHILDREN': str(count), 'PHP_FPM_START_SERVERS': str(min(2, count)),
+                          'PHP_FPM_MIN_SPARE_SERVERS': '1', 'PHP_FPM_MAX_SPARE_SERVERS': str(min(3, count))}
+    write(f'{target}/env', ''.join(f"export {key}='{value}'\n" for key, value in variables.items()))
+
+
+def load(path):
+    if path == '-':
+        return parse(sys.stdin.read())
+    with open(path) as f:
+        return parse(f.read())
+
+
+def main(arguments):
+    command = arguments[0] if arguments else ''
+    if command == 'generate' and len(arguments) == 2:
+        generate(arguments[1], os.environ)
+    elif command in ('check', 'json', 'workers') and len(arguments) <= 2:
+        config = load(arguments[1] if len(arguments) == 2 else 'app.yml')
+        if command == 'json':
+            print(json.dumps(config, indent=2))
+        elif command == 'workers':
+            print(workers(config, os.environ, os.path.dirname(os.environ['SERVER_ROOT'])))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (ConfigError, OSError) as e:
+        sys.exit(f'app.yml: {e}')

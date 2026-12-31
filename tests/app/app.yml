@@ -1,0 +1,32 @@
+version: 1
+type: php:VERSION
+server: SERVER
+
+php:
+  memory_limit: 300M
+  allow_functions: [proc_open]
+
+web:
+  threads: 4
+  max_body: 2M
+  locations:
+    /files: { root: /var/tmp/public, expires: 1y }
+    /private-files: { root: /var/tmp/public, fallback: none }
+    /assets: { expires: 30d }
+    /api/upload: { max_body: 5M }
+  redirects:
+    old.test, www.old.test: https://new.test/cs
+    /1/*: /*
+    /kontakt: /cs/kontakt
+    /ven/*: https://new.test/*
+  password:
+    secret.test: WEB_PASSWORD
+
+relationships:
+  database: postgres
+
+workers:
+  queue: { command: queue:consume, count: 2 }
+
+crons:
+  - "*/5 * * * *  queue:process --limit=10"

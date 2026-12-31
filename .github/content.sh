@@ -5,4 +5,6 @@ dpkg-query -W -f '${Package} ${Version}\n'
 if command -v php > /dev/null; then
 	php -r 'foreach (get_loaded_extensions() as $e) { echo $e, " ", phpversion($e), "\n"; }'
 fi
-sha256sum /usr/local/bin/* 2> /dev/null || true
+# nginx varianty -phpfpm neni z balicku
+[ ! -x /usr/sbin/nginx ] || find /usr/sbin/nginx /etc/nginx -type f -exec sha256sum {} + | sort -k 2
+sha256sum /usr/sbin/dma /usr/sbin/sendmail /usr/local/bin/* 2> /dev/null || true

@@ -1,7 +1,8 @@
-# Konfigurace varianty -frankenphp. Projekt ji neprepisuje: vlastni direktivy webu da do
-# /etc/frankenphp/site.d/*.caddyfile (napr. mercure, hlavicky, pravidla pro cesty), globalni
-# volby do env CADDY_GLOBAL_OPTIONS a FRANKENPHP_CONFIG (num_threads, max_threads, worker), dalsi
-# weby se stejnymi pravidly (lokalni HTTPS) do /etc/frankenphp/sites.d/*.caddyfile pres `import app`.
+# Konfigurace varianty -frankenphp. Projekt ji neprepisuje: pravidla webu ma v app.yml (app-config z nich pri startu
+# vygeneruje /tmp/app/caddy), co se do nej nevejde, da do /etc/frankenphp/site.d/*.caddyfile (napr. mercure).
+# Globalni volby do env CADDY_GLOBAL_OPTIONS a FRANKENPHP_CONFIG (num_threads, max_threads, worker), dalsi
+# weby se stejnymi pravidly do /etc/frankenphp/sites.d/*.caddyfile pres `import app`.
+# Chovani ma byt stejne jako u nginx (appsdevteam/nginx, varianta -phpfpm), hlida to tests/app.sh.
 {
 	admin off
 	auto_https off
@@ -11,9 +12,11 @@
 	servers {
 		# HTTP/3 ne: UDP kontejner nepublikuje a hlavicka Alt-Svc by na nej prohlizec posilala
 		protocols h1 h2
-		# Pred kontejnerem je proxy (nginx-proxy zony) v privatni siti - jen od ni bere klientskou IP
+		# Pred kontejnerem je proxy v privatni siti - jen od ni bere klientskou IP. X-Real-IP proxy vzdy prepise;
+		# strict cte X-Forwarded-For zprava, vychozi levou adresu si klient podvrhne sam
 		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
-		client_ip_headers X-Forwarded-For X-Real-IP
+		trusted_proxies_strict
+		client_ip_headers X-Real-IP X-Forwarded-For
 	}
 
 	log {
@@ -30,6 +33,7 @@
 
 # Cil HEALTHCHECK: odpovi PHP vlakno, jen z kontejneru, mimo document root
 http://127.0.0.1:8081 {
+	bind 127.0.0.1
 	root * /usr/local/lib/monitoring
 	rewrite * /healthcheck.php
 	php
@@ -42,9 +46,10 @@ http://127.0.0.1:8081 {
 	@compressible not path /.well-known/mercure
 	encode @compressible zstd br gzip
 
+	# ? = jen kdyz hlavicku neposlala aplikace
 	header {
-		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
+		?X-Content-Type-Options nosniff
+		?Referrer-Policy strict-origin-when-cross-origin
 		-Server
 	}
 
@@ -54,11 +59,87 @@ http://127.0.0.1:8081 {
 	}
 	respond @hidden 404
 
+	# Aplikace ma jediny vstupni bod, jiny .php soubor (i podvrzeny mezi nahranymi) se nespusti
+	@script {
+		path *.php
+		not path /index.php
+	}
+	respond @script 404
+	# Jen pro X-Accel-Redirect nize
+	respond /_x_accel/* 404
+
+	# Schema, port, ladici rezim a preprod jen od proxy, ktera je vzdy prepise - kdokoli jiny by si je podvrhl
+	@direct not remote_ip {$TRUSTED_PROXIES:private_ranges}
+	request_header @direct -X-Forwarded-Port
+	request_header @direct -X-Forwarded-Proto
+	request_header @direct -X-Forwarded-Ssl
+	request_header @direct -X-App-Debug-Allowed
+	request_header @direct -X-App-Preprod-Allowed
+
+	# HTTPS a port, na kterem web oslovil klient: od proxy, jinak z vlastniho spojeni
+	map {scheme}:{header.X-Forwarded-Proto} {app_https} {
+		~^https: on
+		~:https$ on
+		default ""
+	}
+	map {header.X-Forwarded-Port}:{http.request.local.port} {app_port} {app_port_suffix} {
+		~^(80|443): "${1}" ""
+		~^([0-9]+): "${1}" ":${1}"
+		~^:(80|443)$ "${1}" ""
+		~^:([0-9]+)$ "${1}" ":${1}"
+		default "" ""
+	}
+
+	# Staticke soubory webu maji v nazvu otisk obsahu nebo parametr verze
+	@static {
+		path_regexp \.[A-Za-z0-9]+$
+		not path *.php
+		file {path}
+	}
+	header @static ?Cache-Control "max-age=31536000"
+
+	# Nahrane soubory jsou ze stejneho originu jako aplikace: HTML a SVG by se spustily jako jeji stranka
+	@uploaded {
+		path /data/*
+		file {path}
+	}
+	header @uploaded Content-Security-Policy "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'"
+	@uploadedActive {
+		path_regexp (?i)^/data/.*\.(html?|xhtml|svgz?|xml)$
+		file {path}
+	}
+	header @uploadedActive Content-Disposition attachment
+
+	# Soubor, ktery aplikace po overeni pristupu preda webu (X-Accel-Redirect, ADT\Utils\XAccelFileResponse)
+	intercept {
+		@accel header X-Accel-Redirect /_x_accel/*
+		handle_response @accel {
+			header -X-Accel-Redirect
+			method GET
+			rewrite * {http.intercept.header.X-Accel-Redirect}
+			uri strip_prefix /_x_accel
+			root * /var/www/html
+			file_server
+		}
+	}
+
+	import /tmp/app/caddy/app.caddyfile
 	import /etc/frankenphp/site.d/*.caddyfile
 
 	# volby php_server konkretniho webu: `import app { env JMENO hodnota }`
 	php_server {
+		try_files {path} /index.php
+		env REMOTE_ADDR {client_ip}
+		env HTTPS {app_https}
+		env SERVER_PORT {app_port}
+		env HTTP_HOST {host}{app_port_suffix}
+		env X_ACCEL_LOCATION /_x_accel/
+		env X_ACCEL_ROOT /var/www/html/
 		{block}
+		file_server off
+	}
+	file_server {
+		precompressed br gzip
 	}
 }
 
@@ -66,4 +147,5 @@ http://127.0.0.1:8081 {
 	import app
 }
 
+import /tmp/app/caddy/sites/*.caddyfile
 import /etc/frankenphp/sites.d/*.caddyfile

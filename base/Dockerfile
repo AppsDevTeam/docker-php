@@ -1,5 +1,5 @@
 # Spolecny zaklad PHP pro webove projekty, aby se bezpecnostni opravy nemusely zanaset do
-# kazdeho repozitare zvlast. Tri varianty ze stejneho Dockerfile:
+# kazdeho repozitare zvlast. Varianty ze stejneho Dockerfile:
 # - appsdevteam/php:<verze>-<revize>-fpm - web (php-fpm), stage app s VARIANT=fpm
 # - appsdevteam/php:<verze>-<revize>-cli - consumery a dalsi procesy bez webu (supervisor
 #   apod.), bez php-fpm, stage app s VARIANT=cli
@@ -7,8 +7,9 @@
 #   (cli + supervisor)
 # - appsdevteam/php:<verze>-<revize>-composer - jednorazovy kontejner pro `composer install`,
 #   stage composer (cli + composer, git, unzip)
-# - appsdevteam/php:<verze>-<revize>-frankenphp - web a consumery v jednom kontejneru (FrankenPHP
-#   pod supervisorem), stage frankenphp s BASE_IMAGE=dunglas/frankenphp:<verze>-php<PHP>-trixie
+# - appsdevteam/php:<verze>-<revize>-phpfpm a -frankenphp - web a consumery v jednom kontejneru pod
+#   supervisorem, nastaveni z app.yml projektu. Stage phpfpm (VARIANT=fpm, nginx z appsdevteam/nginx) a
+#   frankenphp (BASE_IMAGE=dunglas/frankenphp:<verze>-php<PHP>-trixie)
 #
 # Verze PHP a varianta se predavaji z workflow (.github/workflows/base.yml), verze je
 # pripnuta na patch kvuli reprodukovatelnosti. Stage se vybira --target (bez nej vznikne
@@ -29,6 +30,26 @@ ARG PHP_VERSION
 ARG VARIANT=fpm
 # -frankenphp stavi nad oficialnim image FrankenPHP (PHP ZTS, jinak stejna struktura jako php:*)
 ARG BASE_IMAGE=php:${PHP_VERSION}-${VARIANT}
+# Webovy server varianty -phpfpm
+ARG NGINX_IMAGE=appsdevteam/nginx:1.31-1
+
+# dma 0.14 ze zdrojaku: overeni certifikatu serveru (VERIFYCERT) prislo az v 0.14, Debian trixie
+# ma 0.13, ktera certifikat neoveruje vubec (jen pin FINGERPRINT jednoho serveru). Stejny base
+# image jako runtime, aby binarka sedela na jeho libssl. Pinovane na verzi a SHA256 archivu,
+# update = nova verze i SHA256 (a precist zmeny dma.conf).
+FROM ${BASE_IMAGE} AS dma
+ARG DMA_VERSION=0.14
+ARG DMA_SHA256=a36e77a59dd288a582dbeed7166ac4212e39120323bac75c74d7923e1d7b63e8
+RUN apt-get update && apt-get install -y --no-install-recommends bison dpkg-dev flex gcc libc6-dev libssl-dev make \
+&& curl --fail -sSL https://github.com/corecode/dma/archive/refs/tags/v${DMA_VERSION}.tar.gz -o /tmp/dma.tar.gz \
+&& echo "${DMA_SHA256}  /tmp/dma.tar.gz" | sha256sum -c - \
+&& mkdir /tmp/dma && tar -xzf /tmp/dma.tar.gz -C /tmp/dma --strip-components=1 \
+&& cd /tmp/dma \
+&& CFLAGS="$(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get CPPFLAGS)" LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" \
+	make YACC='bison -y' LEX=flex LIBEXEC=/usr/lib/dma CONFDIR=/etc/dma dma \
+&& strip dma
+
+
 FROM ${BASE_IMAGE} AS runtime
 
 # Composer, git ani unzip tu nejsou - runtime je nepotrebuje a po pripadnem pruniku by jen
@@ -36,29 +57,22 @@ FROM ${BASE_IMAGE} AS runtime
 # dma (/usr/sbin/sendmail) doruci e-mail z mail() primo na MX prijemce, bez API a klice. Je jen
 # na systemovou postu - chyby z adt/error-logger na error@mail.appsdevteam.com. Bezna posta
 # projektu jde pres adt/mailer (mailapi), na cizi schranky by prima posta neprosla antispamem.
+# Balicek dma zustava kvuli zavislostem na mail-transport-agent (jinak by si je apt potomka
+# splnil exim4) a /etc/mailname. Jeho /usr/sbin/dma a /usr/sbin/sendmail jsou odklonene
+# (dpkg-divert), takze je bezpecnostni aktualizace Debianu neprepise zpet.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	dma \
-&& rm -rf /var/lib/apt/lists/*
-
-# Projekty spousti PHP s read_only, no-new-privileges a neroot uzivatelem. Setgid mail se pak
-# neuplatni, takze dma musi precist config bez nej (nic tajneho v nem neni, prihlasovaci udaje
-# jsou v auth.conf) a spool musi lezet na zapisovatelnem /tmp (tmpfs). Fronta nepreziva
-# restart kontejneru.
-# STARTTLS oportunisticky: chybove e-maily nesou v priloze BlueScreen (muze obsahovat osobni
-# udaje), bez TLS sly k MX v cistem textu. MX bez STARTTLS dostane postu dal nesifrovane
-# (OPPORTUNISTIC_TLS), povinne TLS by ji odlozilo navzdy. dma certifikat MX neoveruje - sifruje
-# proti odposlechu, ne proti aktivnimu utocniku. MX, ktery STARTTLS nabidne, ale handshake
-# selze, dma neobejde nesifrovane - doruceni odlozi.
-RUN sed -i \
-	-e 's|^#\?SPOOLDIR.*|SPOOLDIR /tmp|' \
-	-e 's|^#\?SECURETRANSFER$|SECURETRANSFER|' \
-	-e 's|^#\?STARTTLS$|STARTTLS|' \
-	-e 's|^#\?OPPORTUNISTIC_TLS$|OPPORTUNISTIC_TLS|' \
-	/etc/dma/dma.conf \
-&& for option in 'SPOOLDIR /tmp' SECURETRANSFER STARTTLS OPPORTUNISTIC_TLS; do \
-		grep -qx "$option" /etc/dma/dma.conf || exit 1; \
-	done \
-&& chmod 0644 /etc/dma/dma.conf
+&& rm -rf /var/lib/apt/lists/* \
+&& dpkg-divert --local --rename --divert /usr/sbin/dma.debian --add /usr/sbin/dma \
+&& dpkg-divert --local --rename --divert /usr/sbin/sendmail.debian --add /usr/sbin/sendmail
+COPY --from=dma /tmp/dma/dma /usr/sbin/dma
+# sendmail lokalne a v CI (STAGE local / ci) nedorucuje, jen ulozi zpravu do /tmp/mail - viz skript.
+# spustitelny je uz v gitu - COPY prava zachova (--chmod by vyzadoval BuildKit)
+COPY sendmail /usr/sbin/sendmail
+# Projekty spousti PHP s read_only, no-new-privileges a neroot uzivatelem - setgid mail by se
+# neuplatnil, config proto musi byt citelny pro vsechny (nic tajneho v nem neni, prihlasovaci
+# udaje jsou v auth.conf). Povinne TLS s overenim certifikatu MX - viz dma.conf.
+COPY dma.conf /etc/dma/dma.conf
 
 # Reset opcache PHP-FPM po deployi (`cachetool opcache:reset` v makefile projektu).
 # Stahovane nastroje jsou pinovane na verzi a SHA256 - podstrceny soubor (prevzaty ucet, upstream)
@@ -124,7 +138,8 @@ RUN if [ -f /usr/local/etc/php/conf.d/docker-fpm.ini ]; then \
 # sam (napr. ini podle stage), musi base.d a runtime.d ponechat na zacatku.
 # runtime.d (zakaz funkci, disable-functions.ini) mezi nimi: plati vsude, conf.d projektu ho muze
 # prepsat a install-php-extensions ho pri buildu vynecha.
-ENV PHP_INI_SCAN_DIR=/usr/local/etc/php/base.d:/usr/local/etc/php/runtime.d:/usr/local/etc/php/conf.d
+# /tmp/app/php plni pri startu app-config z app.yml projektu (jen -phpfpm a -frankenphp), jinde neexistuje.
+ENV PHP_INI_SCAN_DIR=/usr/local/etc/php/base.d:/usr/local/etc/php/runtime.d:/tmp/app/php:/usr/local/etc/php/conf.d
 COPY disable-functions.ini /usr/local/etc/php/runtime.d/disable-functions.ini
 RUN mkdir -p /usr/local/etc/php/base.d \
 && mv /usr/local/etc/php/conf.d/*.ini /usr/local/etc/php/base.d/
@@ -155,8 +170,9 @@ COPY install-composer-extensions /usr/local/bin/install-composer-extensions
 # opravy prubezne a upstream php image se rebuilduje pomaleji - workflow proto denne
 # kontroluje balicky k aktualizaci a pri zmene vyda novy image. MUSI byt az za install-php-extensions, jinak by se netykalo knihoven
 # rozsireni. `upgrade` misto `dist-upgrade` - nikdy nepridava nove balicky, takze nezvrati
-# purge vyse.
-RUN apt-get update && apt-get upgrade -y \
+# purge vyse. --force-confold: /etc/dma/dma.conf je zmeneny conffile a dpkg by se pri aktualizaci
+# dma ptal, co s nim - bez terminalu by build spadl.
+RUN apt-get update && apt-get upgrade -y -o Dpkg::Options::=--force-confold \
 && rm -rf /var/lib/apt/lists/*
 
 
@@ -185,30 +201,73 @@ FROM runtime AS supervisor
 RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
 && rm -rf /var/lib/apt/lists/*
 COPY supervisord.conf /etc/supervisor/supervisord.conf
+ENV APP_PROGRAMS=/etc/supervisor/conf.d/*.conf
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 
 
-# Varianta -frankenphp: web v jednom procesu (Caddy s PHP, BASE_IMAGE dunglas/frankenphp) pro PaaS,
-# kde aplikace = jeden kontejner. HTTP na $PORT bez TLS (TLS dela proxy pred kontejnerem), dalsi
-# procesy (consumery, Mercure je primo v Caddy) jako programy supervisoru v /etc/supervisor/conf.d.
+# Web a consumery v jednom kontejneru, dve zamenitelne varianty: HTTP na $PORT bez TLS (TLS dela proxy pred
+# kontejnerem), dalsi procesy jako programy supervisoru. Stejne chovani obou hlida tests/app.sh. Projekt ma misto
+# konfigurace serveru app.yml, pri startu z nej app-config vygeneruje /tmp/app (kontejner byva read_only s tmpfs
+# jen na /tmp). ENTRYPOINT, CMD a HEALTHCHECK musi byt az v poslednich stagich: base image FPM a FrankenPHP se lisi.
+
+# nginx vcetne konfigurace z appsdevteam/nginx - jen binarka, moduly brotli a /etc/nginx, knihovny ma base PHP (stejny
+# Debian, `nginx -V` nize build zastavi, kdyby nektera chybela)
+FROM ${NGINX_IMAGE} AS nginx
+
+FROM runtime AS phpfpm
+RUN apt-get update && apt-get install -y --no-install-recommends gettext-base python3-yaml supervisor \
+&& rm -rf /var/lib/apt/lists/*
+COPY --from=nginx /usr/sbin/nginx /usr/sbin/nginx
+COPY --from=nginx /usr/lib/nginx/modules/ngx_http_brotli_filter_module.so /usr/lib/nginx/modules/ngx_http_brotli_static_module.so /usr/lib/nginx/modules/
+COPY --from=nginx /etc/nginx/ /etc/nginx/
+# conf.d a generated sklada app-config v /tmp/app; vlastni pravidla projektu v site.d. nginx neni z balicku, bez SBOM
+# by o nem skener nevedel (viz php.cdx.json vyse). Uzivatel jen pro kontejner spusteny pod rootem.
+RUN rm -rf /etc/nginx/conf.d /etc/nginx/generated \
+&& ln -s /tmp/app/nginx/conf.d /etc/nginx/conf.d \
+&& ln -s /tmp/app/nginx/generated /etc/nginx/generated \
+&& mkdir -p /etc/nginx/site.d /var/log/nginx /var/cache/nginx \
+&& useradd --system --no-create-home --shell /usr/sbin/nologin nginx \
+&& nginx -V \
+&& php -r '$v = $argv[1]; echo json_encode(["bomFormat" => "CycloneDX", "specVersion" => "1.5", "version" => 1, "components" => [["type" => "application", "name" => "nginx", "version" => $v, "purl" => "pkg:bitnami/nginx@$v", "bom-ref" => "pkg:bitnami/nginx@$v"]]], JSON_UNESCAPED_SLASHES);' "$(nginx -v 2>&1 | sed 's|.*/||')" > /usr/local/share/sbom/nginx.cdx.json
+COPY supervisord.conf /etc/supervisor/supervisord.conf
+COPY supervisor-phpfpm.conf /etc/supervisor/base.d/phpfpm.conf
+# Kontejner s webem je ve sdilene siti s proxy: FastCGI dostupne odtud by komukoli v ni spustilo libovolne PHP
+RUN sed -i 's/^listen = 9000$/listen = 127.0.0.1:9000/' /usr/local/etc/php-fpm.base.conf \
+&& grep -qx 'listen = 127.0.0.1:9000' /usr/local/etc/php-fpm.base.conf
+COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
+COPY php-fpm-healthcheck app-config app-entrypoint app-healthcheck /usr/local/bin/
+ENV APP_SERVER=phpfpm \
+	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \
+	PORT=8080 \
+	SERVER_ROOT=/var/www/html/www
+WORKDIR /var/www/html
+HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["app-healthcheck"]
+ENTRYPOINT ["app-entrypoint"]
+CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
+
+
 FROM runtime AS frankenphp
-RUN apt-get update && apt-get install -y --no-install-recommends supervisor \
+RUN apt-get update && apt-get install -y --no-install-recommends python3-yaml supervisor \
 && rm -rf /var/lib/apt/lists/*
 # cap_net_bind_service=ep na binarce: s cap_drop ALL by ji kernel odmitl spustit (capability mimo
 # bounding set), port pod 1024 ale kontejner nepotrebuje
 RUN setcap -r /usr/local/bin/frankenphp
 COPY Caddyfile /etc/frankenphp/Caddyfile
+COPY frankenphp.ini /usr/local/etc/php/base.d/frankenphp.ini
 COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY supervisor-frankenphp.conf /etc/supervisor/base.d/frankenphp.conf
 COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
-# Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu) - kontejner byva read_only
-# s tmpfs jen na /tmp
-ENV XDG_CONFIG_HOME=/tmp/caddy/config \
+COPY app-config app-entrypoint app-healthcheck /usr/local/bin/
+# Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu)
+ENV APP_SERVER=frankenphp \
+	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \
+	XDG_CONFIG_HOME=/tmp/caddy/config \
 	XDG_DATA_HOME=/tmp/caddy/data \
 	PORT=8080 \
 	SERVER_ROOT=/var/www/html/www
 WORKDIR /var/www/html
-HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8081/"]
+HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=3 CMD ["app-healthcheck"]
+ENTRYPOINT ["app-entrypoint"]
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 
 

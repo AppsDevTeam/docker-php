@@ -1,0 +1,34 @@
+# Testy variant s webem na pull requestu (jen amd64 a nejnovejsi PHP, nic se nevydava). Vydani testuje base.yml.
+name: test
+
+on:
+  pull_request:
+    paths:
+      - 'base/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [phpfpm, frankenphp]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: build
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/base.yml
+          php=$(sed -n "s/.* PHP: '.* \([0-9.]*\):[0-9.]*'$/\1/p" "$workflow")
+          frankenphp=$(sed -n "s/^  FRANKENPHP_VERSION: '\(.*\)'$/\1/p" "$workflow")
+          args=(--build-arg "PHP_VERSION=$php" --build-arg VARIANT=fpm)
+          [ "$VARIANT" = phpfpm ] || args+=(--build-arg "BASE_IMAGE=dunglas/frankenphp:$frankenphp-php$php-trixie")
+          docker build -t app --target "$VARIANT" "${args[@]}" base
+        env:
+          VARIANT: ${{ matrix.variant }}
+      - run: tests/app.sh app ${{ matrix.variant }}
