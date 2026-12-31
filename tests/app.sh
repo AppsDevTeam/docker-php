@@ -151,7 +151,14 @@ equals 'php ini v konzoli' 300M "$(docker exec "$prefix-main" php -r 'echo ini_g
 # FastCGI (9000 = 0x2328) ani healthcheck (8081 = 0x1F91) nesmi byt dostupne ze site kontejneru
 equals 'ze site je dostupny jen web' '' "$(docker exec "$prefix-main" cat /proc/net/tcp /proc/net/tcp6 | awk '$4 == "0A" && $2 !~ /^(0100007F|0B00007F):/ && $2 !~ /:1F90$/ { print $2 }')"
 
-programs() { docker exec "$prefix-$1" supervisorctl -c /etc/supervisor/supervisord.conf status | awk '{print $1, $2}' | sort | tr '\n' ' '; }
+programs() { # supervisor hlasi web jako STARTING prvnich startsecs (5 s)
+	local list
+	for _ in $(seq 10); do
+		list=$(docker exec "$prefix-$1" supervisorctl -c /etc/supervisor/supervisord.conf status | awk '{print $1, $2}' | sort | tr '\n' ' ')
+		case $list in *STARTING*) sleep 1 ;; *) break ;; esac
+	done
+	echo "$list"
+}
 web=$([ "$server" = phpfpm ] && echo 'nginx RUNNING php-fpm RUNNING' || echo 'frankenphp RUNNING')
 equals 'role all' "$(printf '%s\n' "$web" 'queue:queue_00 RUNNING queue:queue_01 RUNNING' | tr '\n' ' ')" "$(programs main)"
 equals 'role web' "$web " "$(programs web)"
