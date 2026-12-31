@@ -232,7 +232,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - run: tests/app.sh "$WORK:candidate-${{ matrix.php }}-$REVISION-${{ matrix.variant }}" ${{ matrix.variant }}
+      - run: |
+          image="$WORK:candidate-${{ matrix.php }}-$REVISION-${{ matrix.variant }}"
+          docker pull -q "$image"
+          tests/app.sh "$image" ${{ matrix.variant }}
 
   # Jen kdyz prosli kandidati vsech variant - vydani je za vsechny naraz (jedno datum v receptu)
   publish:
