@@ -1,5 +1,6 @@
 <?php
-echo 'worker ', implode(' ', array_slice($argv, 1)), "\n";
+// Jednim zapisem, mezi dva by se v logu vklinil supervisor
+echo 'worker ' . implode(' ', array_slice($argv, 1)) . "\n";
 while (true) {
 	sleep(1);
 }

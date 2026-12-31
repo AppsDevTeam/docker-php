@@ -235,7 +235,7 @@ COPY supervisor-phpfpm.conf /etc/supervisor/base.d/phpfpm.conf
 RUN sed -i 's/^listen = 9000$/listen = 127.0.0.1:9000/' /usr/local/etc/php-fpm.base.conf \
 && grep -qx 'listen = 127.0.0.1:9000' /usr/local/etc/php-fpm.base.conf
 COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
-COPY php-fpm-healthcheck app-config app-entrypoint app-healthcheck /usr/local/bin/
+COPY php-fpm-healthcheck app-config app-entrypoint app-healthcheck app-worker /usr/local/bin/
 ENV APP_SERVER=phpfpm \
 	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \
 	PORT=8080 \
@@ -257,7 +257,7 @@ COPY frankenphp.ini /usr/local/etc/php/base.d/frankenphp.ini
 COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY supervisor-frankenphp.conf /etc/supervisor/base.d/frankenphp.conf
 COPY healthcheck.php /usr/local/lib/monitoring/healthcheck.php
-COPY app-config app-entrypoint app-healthcheck /usr/local/bin/
+COPY app-config app-entrypoint app-healthcheck app-worker /usr/local/bin/
 # Caddy zapisuje do XDG adresaru (autosave konfigurace, data modulu)
 ENV APP_SERVER=frankenphp \
 	APP_PROGRAMS="/etc/supervisor/base.d/*.conf /etc/supervisor/conf.d/*.conf /tmp/app/supervisor/*.conf" \

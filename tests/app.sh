@@ -164,9 +164,11 @@ equals 'role all' "$(printf '%s\n' "$web" 'queue:queue_00 RUNNING queue:queue_01
 equals 'role web' "$web " "$(programs web)"
 equals 'role worker, pocet z prostredi' 'queue:queue_00 RUNNING queue:queue_01 RUNNING queue:queue_02 RUNNING ' "$(programs worker)"
 equals 'prikaz workeru' 'worker queue:consume' "$(docker logs "$prefix-worker" 2>&1 | grep -m1 '^worker')"
+equals 'padajici worker se nepousti hned' ano "$(docker exec -e SUPERVISOR_PROCESS_NAME=test "$prefix-main" sh -c \
+	's=$(date +%s); app-worker false; app-worker false; [ $(($(date +%s) - s)) -lt 4 ] || echo ano')"
 
 workers=$(docker exec -e WORKERS_QUEUE=5 "$prefix-main" app-config workers | grep -E '^(\[|numprocs|command)' | tr '\n' ' ')
-equals 'workery pro platformu' '[program:queue] command=/usr/local/bin/php /var/www/html/bin/console queue:consume numprocs=5 ' "$workers"
+equals 'workery pro platformu' '[program:queue] command=/usr/local/bin/app-worker /usr/local/bin/php /var/www/html/bin/console queue:consume numprocs=5 ' "$workers"
 equals 'json pro platformu' '*/5 * * * * queue:process --limit=10 postgres' "$(docker run --rm -i --user 65534:65534 --entrypoint app-config "$image" json - < "$dir/app/app.yml" | jq -r '.crons[0].schedule + " " + .crons[0].command + " " + .relationships.database')"
 
 url=http://127.0.0.1:$(port plain 8080)
