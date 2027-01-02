@@ -147,7 +147,7 @@ def parse_web(web):
         if seen & set(hosts):
             fail(where, 'domena uz presmerovani ma')
         seen |= set(hosts)
-        result['redirects'].append({'hosts': hosts, 'to': matches(where, target, URL, 'adresa https://...')})
+        result['redirects'].append({'hosts': hosts, 'to': matches(where, target, r'(?:' + URL + r')(?:/\*)?', 'adresa https://..., s /* na konci zachova cestu')})
     for host, variable in section('web.password', web.get('password')).items():
         matches(f'web.password.{host}', host, HOST, 'domena')
         result['password'][host] = matches(f'web.password.{host}', variable, r'[A-Z][A-Z0-9_]*',
@@ -232,6 +232,11 @@ def path_redirects(web, group):
     return result
 
 
+def domain_target(target, uri):
+    """Cil s /* na konci zachova cestu i parametry. uri zacina lomitkem, domenu cile tedy zmenit nemuze."""
+    return target[:-2] + uri if target.endswith('/*') else target
+
+
 def caddy_hosts(hosts):
     """Domena s teckou na konci je tataz, Caddy ji ale (na rozdil od nginx) bere jako jinou - obesla by heslo."""
     return ' '.join(f'{host} {host}.' for host in hosts)
@@ -249,7 +254,7 @@ def caddy(config, env):
         out += [f'@body{i} {{', *[f'\t{m}' for m in matcher], '}', f'request_body @body{i} {{', f'\tmax_size {limit}', '}']
     for i, redirect in enumerate(r for r in web['redirects'] if 'hosts' in r):
         out += [f'@domain{i} {{', f'\thost {caddy_hosts(redirect["hosts"])}', f'\tnot header X-Forwarded-Port {PREPROD_PORT}', '}',
-                f'redir @domain{i} {redirect["to"]} 301']
+                f'redir @domain{i} {domain_target(redirect["to"], "{http.request.uri}")} 301']
     redirects = path_redirects(web, lambda n: f'${{{n}}}')
     if redirects:
         out += ['map {http.request.orig_uri} {app_redirect} {', *[f'\t~{regex} "{target}"' for regex, target in redirects],
@@ -280,7 +285,7 @@ def nginx_files(config, env, target):
     http = ['server {', '\tlisten 127.0.0.1:8081;', '\taccess_log off;', '\tlocation / {', '\t\tfastcgi_pass 127.0.0.1:9000;',
             '\t\tinclude fastcgi_params;', '\t\tfastcgi_param SCRIPT_FILENAME /usr/local/lib/monitoring/healthcheck.php;', '\t}', '}']
     server = []
-    domains = [(host, r['to']) for r in web['redirects'] if 'hosts' in r for host in r['hosts']]
+    domains = [(host, domain_target(r['to'], '$request_uri')) for r in web['redirects'] if 'hosts' in r for host in r['hosts']]
     if domains:
         http += ['map $host $app_domain_target {', '\tdefault "";', *[f'\t{host} "{to}";' for host, to in domains], '}',
                  'map $forwarded_port $app_domain_redirect {', '\tdefault $app_domain_target;', f'\t{PREPROD_PORT} "";', '}']
