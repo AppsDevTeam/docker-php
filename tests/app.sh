@@ -56,15 +56,22 @@ run plain -v "$dir/empty:/var/www/html:ro" -v "$dir/tls:/etc/app/tls:ro" -e STAG
 	-p 127.0.0.1::8080 -p 127.0.0.1::443 -p 127.0.0.1::1420 &
 run web "${app[@]}" -e APP_ROLE=web &
 run worker "${app[@]}" -e APP_ROLE=worker -e WORKERS_QUEUE=3 &
+sed 's/^  threads:.*/  command: server.php start/' "$dir/app/app.yml" > "$dir/command.yml"
 sed 's/^  threads/  treads/' "$dir/app/app.yml" > "$dir/preklep.yml"
 sed "s/^server: .*/server: $([ "$server" = phpfpm ] && echo frankenphp || echo phpfpm)/" "$dir/app/app.yml" > "$dir/server.yml"
 chmod a+r "$dir"/*.yml
 run bad-key "${app[@]}" -v "$dir/preklep.yml:/app.yml:ro" -e APP_CONFIG=/app.yml &
 run bad-server "${app[@]}" -v "$dir/server.yml:/app.yml:ro" -e APP_CONFIG=/app.yml &
+if [ "$server" = frankenphp ]; then
+	run command "${app[@]}" -v "$dir/command.yml:/app.yml:ro" -e APP_CONFIG=/app.yml &
+	run command-web "${app[@]}" -v "$dir/command.yml:/app.yml:ro" -e APP_CONFIG=/app.yml -e APP_ROLE=web &
+else
+	run bad-command "${app[@]}" -v "$dir/command.yml:/app.yml:ro" -e APP_CONFIG=/app.yml &
+fi
 run bad-password "${app[@]}" -e WEB_PASSWORD= &
 wait
 
-for name in main plain web worker; do
+for name in main plain web worker $([ "$server" != frankenphp ] || echo command command-web); do
 	for _ in $(seq 60); do
 		health=$(docker inspect -f '{{.State.Health.Status}}' "$prefix-$name")
 		[ "$health" = starting ] || break
@@ -73,7 +80,7 @@ for name in main plain web worker; do
 	equals "$name: healthcheck" healthy "$health"
 	[ "$health" = healthy ] || docker logs --tail 30 "$prefix-$name"
 done
-for name in bad-key bad-server bad-password; do
+for name in bad-key bad-server bad-password $([ "$server" = frankenphp ] || echo bad-command); do
 	equals "$name: nenastartuje" 'exited 1' "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$prefix-$name")"
 	docker logs "$prefix-$name" 2>&1 | tail -1
 done
@@ -174,6 +181,30 @@ equals 'padajici worker se nepousti hned' ano "$(docker exec -e SUPERVISOR_PROCE
 workers=$(docker exec -e WORKERS_QUEUE=5 "$prefix-main" app-config workers | grep -E '^(\[|numprocs|command)' | tr '\n' ' ')
 equals 'workery pro platformu' '[program:queue] command=/usr/local/bin/app-worker /usr/local/bin/php /var/www/html/bin/console queue:consume numprocs=5 ' "$workers"
 equals 'json pro platformu' '*/5 * * * * queue:process --limit=10 postgres' "$(docker run --rm -i --user 65534:65534 --entrypoint app-config "$image" json - < "$dir/app/app.yml" | jq -r '.crons[0].schedule + " " + .crons[0].command + " " + .relationships.database')"
+
+if [ "$server" = frankenphp ]; then
+	url=http://127.0.0.1:$(port command 8080)
+	equals 'command: pozadavek dostane proces' 'start GET /cs/a?x=1 HTTP/1.1' "$(value argument "$url/") $(value request "$url/cs/a?x=1")"
+	equals 'command: index.php dostane proces' start "$(value argument "$url/index.php")"
+	equals 'command: domena a IP klienta' 'web.test 203.0.113.7' "$(value Host -H 'Host: web.test' "$url/") $(value X-Real-Ip "${proxy[@]}" "$url/")"
+	equals 'command: soubor webu vydava web' 'text/css; charset=utf-8' "$(header Content-Type "$url/style.css")"
+	equals 'command: chybejici soubor dostane proces' start "$(value argument "$url/chybi.jpg")"
+	equals 'command: skryty soubor a jiny .php' '404 404' "$(status "$url/.env") $(status "$url/jiny.php")"
+	equals 'command: heslo' 401 "$(status -H 'Host: secret.test' "$url/")"
+	equals 'command: WebSocket' 'echo ahoj' "$(python3 - "$(port command 8080)" <<-'E'
+		import socket, sys
+		s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)
+		s.sendall(b'GET /ws HTTP/1.1\r\nHost: web.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGVzdHRlc3R0ZXN0dGVzdA==\r\n\r\n')
+		data = b''
+		while b'\r\n\r\n' not in data: data += s.recv(1000)
+		s.sendall(b'ahoj\n')
+		print((data.split(b'\r\n\r\n', 1)[1] + s.recv(1000)).decode().strip() if b' 101 ' in data else data)
+	E
+	)"
+	equals 'command: programy' 'frankenphp RUNNING queue:queue_00 RUNNING queue:queue_01 RUNNING web RUNNING ' "$(programs command)"
+	url=http://127.0.0.1:$(port command-web 8080)
+	equals 'command: bez workeru proces nebezi, soubory ano' '502 200' "$(status "$url/") $(status "$url/style.css")"
+fi
 
 url=http://127.0.0.1:$(port plain 8080)
 equals 'cizi: IP je adresa spojeni' ne "$(value REMOTE_ADDR "${proxy[@]}" "$url/" | sed 's/^203.0.113.7$/podvrzena/; /podvrzena/!s/.*/ne/')"
