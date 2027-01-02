@@ -378,7 +378,8 @@ web:
     /export: { root: /var/tmp/export, fallback: none }  # chybejici = 404
     /api/upload: { max_body: 65M }                  # jiny limit pro cestu aplikace
   redirects:               # 301
-    stara.cz, www.stara.cz: https://www.nova.cz
+    stara.cz, www.stara.cz: https://www.nova.cz    # vzdy na uvodni stranku
+    jina.cz: https://www.nova.cz/*                 # zachova cestu i parametry
     /stare/*: /*
   password:                # heslo na celou domenu
     nova.example.cz: WEB_PASSWORD   # promenna s hodnotou <uzivatel>:<bcrypt hash>
