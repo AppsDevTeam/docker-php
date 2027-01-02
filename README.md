@@ -371,6 +371,7 @@ php:                       # volby php.ini
   allow_functions: [proc_open]   # povoli funkci, kterou image zakazuje
 
 web:
+  command: server.php start # misto index.php odpovida tenhle PHP proces (WebSocket), jen frankenphp
   threads: 16              # soubezne pozadavky, na stagi prepise WEB_THREADS
   max_body: 2M             # nejvetsi telo pozadavku, vychozi 100M, vetsi = 413
   locations:
@@ -399,6 +400,10 @@ dev: [mailpit]
 - `app-config check [soubor]` jen zkontroluje, `app-config json [soubor]` vypise zkontrolovany obsah - z nej bere
   platforma `relationships`, `mounts`, `crons` a `packages`, aby format cetlo jedno misto. `app-config workers [soubor]` vypise workery jako programy supervisoru: ulozene
   pri buildu do `/etc/supervisor/conf.d/app-workers.conf` maji prednost pred generovanymi pri startu.
+- `web.command` = pozadavky vyrizuje dlouho bezici PHP proces (WebSocket server, napr. Workerman), web mu je predava vcetne
+  `Upgrade`. Proces posloucha na `127.0.0.1:$PORT`, IP klienta ma v `X-Real-IP`. Existujici soubory z `www/` vydava dal web.
+  Bezi jako worker, jmenem `web`: v roli `web` a na nezverejnene verzi platformy ho nic nespousti (odpoved 502), dostupnost
+  takove verze proto overuje soubor z `www/`. Umi to jen `-frankenphp`, pravidla nginxu v image vedou pevne na `index.php`.
 - `root` v `locations` = soubory nahrane uzivateli: CSP `sandbox`, HTML, SVG a XML jen ke stazeni, `.php` 404. Stejne
   se chova `/data/` webu.
 - Presmerovani domeny neplati na portu 4434 (nezverejnena verze za proxy).
